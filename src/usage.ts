@@ -97,6 +97,37 @@ export function spending(fromDay: string, toDay: string): { dollars: number; peo
   return { dollars: rows.reduce((a, r) => a + r.dollars, 0), people: rows.length };
 }
 
+export type DayTokens = { day: string; input: number; cacheRead: number; cacheWrite: number; output: number; total: number; dollars: number };
+
+/** Everyone's token use on one local day, added up (cache writes of both lifetimes together), and its estimated dollars. */
+export function dayTokens(at = new Date()): DayTokens {
+  const day = localDay(at);
+  const rows = db
+    .prepare(
+      `SELECT model, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
+              SUM(cache_write_1h) AS cache_write_1h, SUM(output) AS output, SUM(web_searches) AS web_searches
+         FROM token_usage WHERE day = ? GROUP BY model`,
+    )
+    .all(day) as Omit<Row, "number" | "name">[];
+  const sum = { day, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, dollars: 0 };
+  for (const r of rows) {
+    sum.input += r.input;
+    sum.cacheRead += r.cache_read;
+    sum.cacheWrite += r.cache_write + r.cache_write_1h;
+    sum.output += r.output;
+    sum.dollars += costOf(r.model, {
+      input: r.input,
+      cacheRead: r.cache_read,
+      cacheWrite5m: r.cache_write,
+      cacheWrite1h: r.cache_write_1h,
+      output: r.output,
+      webSearches: r.web_searches,
+    });
+  }
+  sum.total = sum.input + sum.cacheRead + sum.cacheWrite + sum.output;
+  return sum;
+}
+
 /** 1234 → "1rb", 2_500_000 → "2,5jt". */
 export function short(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(".", ",")}jt`;

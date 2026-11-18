@@ -7,6 +7,7 @@ import { config } from "../config.js";
 import { activePauses, EVERYWHERE, pause, resume } from "../pause.js";
 import { formatDateTime } from "../time.js";
 import type { Outbox } from "../types.js";
+import { dayTokens } from "../usage.js";
 import { dashboardConfigured, endOtherSessions, endSession, sameSecret, SESSION_MAX_MS, sessionFor, signIn, type Block, type Session } from "./auth.js";
 import { snapshot } from "./data.js";
 import { ACTIONS, FLASHES, RANGES, type AdminAction, type Flash, type LoginView, type RangeDays, type Section, type ViewContext } from "./types.js";
@@ -377,9 +378,34 @@ function serveAsset({ req, url }: Visit): Reply {
   return { status: 200, headers: { "Content-Type": file.type, ETag: etag, "Cache-Control": cache }, body: file.body };
 }
 
+const json = (status: number, data: unknown, headers: Record<string, string> = {}): Reply => ({
+  status,
+  headers: { "Content-Type": "application/json; charset=utf-8", ...NO_STORE, ...headers },
+  body: JSON.stringify(data),
+});
+
+/** Today's token use for the owner's own dashboard panel: no session, just DASHBOARD_API_TOKEN as a Bearer token. */
+function usageApi({ req }: Visit): Reply {
+  const token = config.DASHBOARD_API_TOKEN;
+  if (!token) return notFound();
+  const given = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""))?.[1] ?? "";
+  if (!sameSecret(given, token)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
+  const t = dayTokens();
+  return json(200, {
+    tanggal: t.day,
+    token_total: t.total,
+    input_tokens: t.input,
+    output_tokens: t.output,
+    cache_read_tokens: t.cacheRead,
+    cache_write_tokens: t.cacheWrite,
+    dollars: Math.round(t.dollars * 100) / 100,
+  });
+}
+
 type Handlers = { GET?: Handler; POST?: Handler };
 
 const ROUTES = new Map<string, Handlers>([
+  ["/admin/api/usage", { GET: usageApi }],
   ["/admin", { GET: dashboard }],
   ["/admin/", { GET: dashboard }],
   ["/admin/login", { GET: loginPage, POST: signInForm }],

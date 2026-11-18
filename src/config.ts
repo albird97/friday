@@ -90,6 +90,9 @@ const Env = z.object({
   // `sudo scripts/linux-service.sh admin` sets both. Either one empty = the dashboard is off.
   ADMIN_USER: z.string().default(""),
   ADMIN_PASSWORD_HASH: z.string().default(""),
+  // The owner's own dashboard panel (outside Friday) reads today's token use from PUBLIC_URL/admin/api/usage with this
+  // as a Bearer token. Empty = off: the address answers 404.
+  DASHBOARD_API_TOKEN: z.string().default(""),
   // Where the nightly backups go (scripts/backup.sh), so the dashboard can tell when the last one ran.
   BACKUP_DIR: z.string().default("/opt/friday/backups"),
 });
