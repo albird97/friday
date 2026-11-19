@@ -41,7 +41,29 @@ export function removeContact(nameOrNumber: string): { removed?: Contact; error?
     return { error: `${contact.name} is set in ALLOWED_CONTACTS in .env; remove them there and restart.` };
   }
   db.prepare("DELETE FROM contacts WHERE number = ?").run(contact.number);
+  db.prepare("DELETE FROM disabled_contacts WHERE number = ?").run(contact.number);
   return { removed: contact };
+}
+
+// The admin can switch a contact off in the dashboard: Friday then ignores them in private chats and groups, but they
+// stay a contact and keep their memories, schedules and linked accounts, so switching them on again restores everything.
+
+/** Whether Friday ignores this person. The admin can't be switched off. */
+export function isDisabled(number: string): boolean {
+  return !isAdmin(number) && db.prepare("SELECT 1 FROM disabled_contacts WHERE number = ?").get(number) !== undefined;
+}
+
+/** Returns whether that changed anything. */
+export function setDisabled(number: string, disabled: boolean): boolean {
+  if (isAdmin(number)) return false;
+  const result = disabled
+    ? db.prepare("INSERT OR IGNORE INTO disabled_contacts (number, at) VALUES (?, ?)").run(number, Date.now())
+    : db.prepare("DELETE FROM disabled_contacts WHERE number = ?").run(number);
+  return result.changes > 0;
+}
+
+export function disabledNumbers(): Set<string> {
+  return new Set((db.prepare("SELECT number FROM disabled_contacts").all() as { number: string }[]).map((r) => r.number));
 }
 
 /** Counts one message against today's limit. Returns false once the person is over it. */

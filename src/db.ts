@@ -135,6 +135,11 @@ db.exec(`
     until       INTEGER
   );
   -- until = NULL: paused until the admin resumes it.
+  -- Contacts the admin switched off in the dashboard: ignored everywhere until switched on again.
+  CREATE TABLE IF NOT EXISTS disabled_contacts (
+    number      TEXT PRIMARY KEY,
+    at          INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS settings (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL

@@ -8,11 +8,11 @@ import { announce, announcementNotes } from "./announce.js";
 import { config } from "./config.js";
 import sharp from "sharp";
 import { syncCatalog } from "./catalog.js";
-import { addContact, allContacts, contactByNumber, isAdmin, removeContact, takeDailyQuota } from "./contacts.js";
+import { addContact, allContacts, contactByNumber, isAdmin, isDisabled, removeContact, takeDailyQuota } from "./contacts.js";
 import { db } from "./db.js";
 import { clip } from "./format.js";
 import { imagesEnabled, saveImage } from "./images.js";
-import { chatModel, currentModel, FAMILIES, isFamily, latestModel, setChatModel, setModel } from "./model.js";
+import { chatModel, currentModel, FAMILIES, isFamily, latestModel, personOf, setChatModel, setModel } from "./model.js";
 import { errandFor, errandIncoming, errandNotes } from "./errands.js";
 import { connectMessage, disconnect, googleAccount, googleAllowed, googleEnabled, youtubeMessage } from "./google.js";
 import { cancelLink, connectMessage as shopeeConnectMessage, disconnectShopee, shopeeAllowed, shopeeEnabled, shopeeShops } from "./shopee.js";
@@ -123,9 +123,17 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
     return;
   }
 
+  // Someone the admin switched off in the dashboard is ignored everywhere, without a word, until switched on again.
+  if (isDisabled(chat.sender.number)) {
+    console.log(`Ignored a message from ${chat.sender.name} (+${chat.sender.number}), who is switched off in the dashboard.`);
+    return;
+  }
+
   if (!chat.isGroup && !chat.sender.isContact) {
     // Strangers are ignored — unless Friday wrote to them first on someone's behalf (an errand).
-    const errand = errandFor(chat.sender.number);
+    // An errand of someone switched off waits too: answering the other side would spend on their behalf.
+    const open = errandFor(chat.sender.number);
+    const errand = open && !isDisabled(open.requester_number) ? open : undefined;
     const content = errand && (await toContent(msg));
     if (errand && content) {
       await errandIncoming(errand, chat, msg.text || `[${msg.media?.kind ?? "message"}]`, content, outbox);
@@ -219,7 +227,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       const answer =
         command.toLowerCase() === "/usage"
           ? usageReport()
-          : allContacts().map((c, i) => `${i === 0 ? "👑" : "-"} ${c.name} (+${c.number})`).join("\n") || "No contacts yet.";
+          : allContacts().map((c, i) => `${i === 0 ? "👑" : "-"} ${c.name} (+${c.number})${isDisabled(c.number) ? " — nonaktif" : ""}`).join("\n") || "No contacts yet.";
       await toAdmin(answer);
       return true;
     }
@@ -436,15 +444,17 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       const Here = chat.isGroup ? here : "Chat ini";
       const options = `Pilihan: ${FAMILIES.join(", ")}${everywhere ? "" : ", default"}\nContoh: /switch ${everywhere ? "semua " : ""}sonnet`;
       // In a group the admin's details go to their private chat, but the group also sees that its model changed.
-      const before = currentModel(chat.chatId);
+      // A private chat without its own choice follows the model the dashboard gave that person, if any.
+      const modelHere = () => currentModel(chat.chatId, personOf(chat.chatId, chat.sender.number));
+      const before = modelHere();
       const confirmInGroup = async () => {
-        const now = currentModel(chat.chatId);
+        const now = modelHere();
         if (chat.isGroup && now !== before) await reply(`🧠 Friday di grup ini sekarang memakai *${now}*.`);
       };
       if (!family) {
         const own = chatModel(chat.chatId);
         const lines = [
-          everywhere ? `🧠 Model semua chat: *${currentModel()}*` : `🧠 Model di ${here}: *${currentModel(chat.chatId)}*${own ? "" : " (ikut default)"}`,
+          everywhere ? `🧠 Model semua chat: *${currentModel()}*` : `🧠 Model di ${here}: *${modelHere()}*${own ? "" : " (ikut default)"}`,
           ...(admin && !everywhere ? [`Default semua chat: *${currentModel()}* (/switch semua <model>)`] : []),
           options,
         ];
@@ -454,7 +464,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       if (family === "default" && !everywhere) {
         setChatModel(chat.chatId, undefined);
         expireSession(chat.chatId);
-        await answer(`🧠 ${Here} kembali ikut model default, *${currentModel()}*, mulai pesan berikutnya.`);
+        await answer(`🧠 ${Here} kembali ikut model default, *${modelHere()}*, mulai pesan berikutnya.`);
         await confirmInGroup();
         return true;
       }

@@ -95,6 +95,7 @@ export function sampleSnapshot(opts: FixtureOptions = {}): Snapshot {
       number: p.number,
       name: p.name,
       admin: i === 0,
+      disabled: i === 4,
       source: (i < 2 ? "env" : "added") as "env" | "added",
       addedAt: i < 2 ? null : now - (40 - i * 4) * DAY,
       messagesToday: empty ? 0 : Math.round(today.messages * share),

@@ -178,9 +178,20 @@ laptop, in Indonesian, light or dark. It refreshes itself every 30 seconds and s
 - **Jadwal**, **Fitur**, **Sistem**, **Keamanan:** upcoming schedules, what's switched on and how much it's used, memory,
   disk, load, version, backups, the WhatsApp connection log and recent errors, and who is signed in to the dashboard.
 
-Charts and tables follow the 7, 30 or 90 days picked at the top. A few actions are there too: stop Friday everywhere
-(asked to confirm first) and start it again, both reported to the admin on WhatsApp like `/stop` and `/lanjut`; wake a
-group quieted with `/diam`; and sign other browsers out.
+Charts and tables follow the 7, 30 or 90 days picked at the top. A few actions are there too, each reported to the admin
+on WhatsApp so nothing changes unseen:
+
+- Stop Friday everywhere (asked to confirm first) and start it again, like `/stop` and `/lanjut`; wake a group quieted
+  with `/diam`; and sign other browsers out.
+- **Models.** Under Orang, pick the default model (like `/switch semua`), and a model for each person: it answers all
+  their private chats, whatever WhatsApp calls the chat, and replaces an older `/switch` made there. A later `/switch`
+  in the chat wins again, and `/switch default` goes back to the person's model. Under Grup, pick a model per group
+  (like `/switch` in it). "Bawaan" follows the default. Always the family's newest version, from the next message.
+- **Switch someone off** (asked to confirm first) and on again. While off, Friday ignores them in private chats and in
+  groups without a word, their scheduled tasks stay quiet and replies to their errands wait; they stay a contact and
+  keep their memories, schedules and linked accounts. Reminders and scheduled messages still go out. `/contacts` marks
+  them "nonaktif". The admin can't be switched off, and unlike `/remove` this also works for people set in
+  `ALLOWED_CONTACTS`.
 
 It never shows what anyone wrote: no messages, memories, errand briefs, or Google, Spotify, Shopee or Hevy data, and
 other people's private schedules appear without their text. To fill the charts Friday keeps a `turns` row per answered

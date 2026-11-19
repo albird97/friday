@@ -4,13 +4,16 @@ import type http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { config } from "../config.js";
+import { contactByNumber, isAdmin, setDisabled } from "../contacts.js";
+import { chatModel, currentModel, isFamily, latestModel, personModel, setChatModel, setModel, setPersonModel } from "../model.js";
 import { activePauses, EVERYWHERE, pause, resume } from "../pause.js";
+import { expireChatSessions, expireSession } from "../session.js";
 import { formatDateTime } from "../time.js";
 import type { Outbox } from "../types.js";
 import { dayTokens } from "../usage.js";
 import { dashboardConfigured, endOtherSessions, endSession, sameSecret, SESSION_MAX_MS, sessionFor, signIn, type Block, type Session } from "./auth.js";
-import { snapshot } from "./data.js";
-import { ACTIONS, FLASHES, RANGES, type AdminAction, type Flash, type LoginView, type RangeDays, type Section, type ViewContext } from "./types.js";
+import { chatNameOf, privateChatsOf, snapshot } from "./data.js";
+import { ACTIONS, DEFAULT_MODEL, FLASHES, RANGES, type AdminAction, type Flash, type LoginView, type RangeDays, type Section, type ViewContext } from "./types.js";
 import { renderDashboard, renderLogin, renderMain, renderMessage } from "./view.js";
 
 // The dashboard's requests (PUBLIC_URL/admin, through nginx): sign-in, sessions, the few emergency actions and the
@@ -329,7 +332,60 @@ const AFTER: Record<AdminAction, { flash: Flash; anchor: Section }> = {
   resume: { flash: "resumed", anchor: "ringkasan" },
   wake: { flash: "woke", anchor: "grup" },
   signOutOthers: { flash: "signedOutOthers", anchor: "keamanan" },
+  setModel: { flash: "modelSet", anchor: "orang" },
+  disable: { flash: "disabled", anchor: "orang" },
+  enable: { flash: "enabled", anchor: "orang" },
 };
+
+const GROUP_CHAT = /^[0-9-]{5,40}@g\.us$/;
+const stale = (title: string) => message(400, title, "Muat ulang dashboard untuk melihat keadaannya sekarang, lalu coba lagi.");
+
+/**
+ * setModel: a contact's private chats (`number`), one group (`chat`) or, with neither, the default of every chat
+ * without its own choice. The family's newest version is used, like /switch. Returns what to tell the admin (undefined
+ * when nothing changed), or the reply for a request that can't be done.
+ */
+async function changeModel(form: URLSearchParams): Promise<{ told?: string; anchor: Section } | Reply> {
+  const choice = form.get("model") ?? "";
+  const number = form.get("number");
+  const chat = form.get("chat");
+  const contact = number === null ? undefined : contactByNumber(number);
+  if (number !== null && !contact) return stale("Orang tidak ditemukan");
+  if (chat !== null && !GROUP_CHAT.test(chat)) return stale("Grup tidak ditemukan");
+  const everywhere = number === null && chat === null;
+  if (!(isFamily(choice) || (choice === DEFAULT_MODEL && !everywhere))) return stale("Model tidak dikenal");
+
+  let model: string | undefined;
+  try {
+    model = isFamily(choice) ? await latestModel(choice) : undefined;
+  } catch (err) {
+    console.warn("Dashboard: couldn't look up the newest model:", err instanceof Error ? err.message : err);
+    return message(502, "Model gagal diganti", "Daftar model Claude tidak bisa dibaca sekarang. Coba lagi sebentar lagi.");
+  }
+  const named = model ? `*${model}*` : `model bawaan (*${currentModel()}*)`;
+
+  if (contact) {
+    // The person's model, and no private chat of theirs keeps an older choice of its own that would win over it.
+    const chats = privateChatsOf(contact.number);
+    if (personModel(contact.number) === model && chats.every((id) => chatModel(id) === undefined)) return { anchor: "orang" };
+    setPersonModel(contact.number, model);
+    for (const id of chats) {
+      setChatModel(id, undefined);
+      expireSession(id);
+    }
+    return { anchor: "orang", told: `🧠 Chat pribadi ${contact.name} sekarang memakai ${named} (diganti dari dashboard), mulai pesan berikutnya.` };
+  }
+  if (chat !== null) {
+    if (chatModel(chat) === model) return { anchor: "grup" };
+    setChatModel(chat, model);
+    expireSession(chat);
+    return { anchor: "grup", told: `🧠 Grup ${chatNameOf(chat) ?? "itu"} sekarang memakai ${named} (diganti dari dashboard), mulai pesan berikutnya.` };
+  }
+  if (currentModel() === model) return { anchor: "orang" };
+  setModel(model!);
+  expireChatSessions();
+  return { anchor: "orang", told: `🧠 Model bawaan sekarang ${named} (diganti dari dashboard): dipakai semua chat yang tidak punya pilihan sendiri, mulai pesan berikutnya.` };
+}
 
 const stoppedEverywhere = () => activePauses().some((p) => p.chatId === EVERYWHERE);
 
@@ -340,6 +396,7 @@ async function action({ req, outbox }: Visit): Promise<Reply> {
   const chosen = ACTIONS.find((name) => name === form.get("action"));
   if (!chosen) return message(400, "Aksi tidak dikenal", "Muat ulang dashboard, lalu coba lagi.");
   const bot = config.BOT_NAME;
+  let anchor = AFTER[chosen].anchor;
   switch (chosen) {
     case "stop":
       if (stoppedEverywhere()) break;
@@ -363,9 +420,29 @@ async function action({ req, outbox }: Visit): Promise<Reply> {
     case "signOutOthers":
       endOtherSessions(session.id);
       break;
+    case "setModel": {
+      const changed = await changeModel(form);
+      if ("status" in changed) return changed;
+      if (changed.told) tellAdmin(outbox, changed.told);
+      anchor = changed.anchor;
+      break;
+    }
+    case "disable":
+    case "enable": {
+      const contact = contactByNumber(form.get("number") ?? "");
+      if (!contact) return stale("Orang tidak ditemukan");
+      if (isAdmin(contact.number)) return message(400, "Tidak bisa", "Admin tidak bisa dinonaktifkan.");
+      if (!setDisabled(contact.number, chosen === "disable")) break;
+      tellAdmin(
+        outbox,
+        chosen === "disable"
+          ? `🚫 ${contact.name} dinonaktifkan dari dashboard: ${bot} tidak membalasnya di chat pribadi maupun grup sampai diaktifkan lagi. Kontak, ingatan dan jadwalnya tetap tersimpan.`
+          : `✅ ${contact.name} aktif lagi (diaktifkan dari dashboard).`,
+      );
+      break;
+    }
   }
-  const { flash, anchor } = AFTER[chosen];
-  return redirect(`/admin?range=${rangeOf(form.get("range"))}&done=${flash}#${anchor}`);
+  return redirect(`/admin?range=${rangeOf(form.get("range"))}&done=${AFTER[chosen].flash}#${anchor}`);
 }
 
 function serveAsset({ req, url }: Visit): Reply {

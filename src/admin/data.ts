@@ -3,13 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { config, type Contact } from "../config.js";
-import { allContacts, isAdmin } from "../contacts.js";
+import { allContacts, disabledNumbers, isAdmin } from "../contacts.js";
 import { db } from "../db.js";
 import { googleEnabled } from "../google.js";
 import { hevyEnabled } from "../hevy.js";
 import { imageProvider } from "../images.js";
 import { recentProblems } from "../logging.js";
-import { chatModels, currentModel } from "../model.js";
+import { chatModels, currentModel, personKey } from "../model.js";
 import { connectionEvents, lastTurnFailure, startedAt, whatsappStatus, type WhatsAppStatus } from "../monitor.js";
 import { onehubEnabled } from "../onehub.js";
 import { activePauses, EVERYWHERE, type Pause } from "../pause.js";
@@ -86,7 +86,8 @@ export async function snapshot(opts: SnapshotOptions): Promise<Snapshot> {
   const stopped = pauses.has(EVERYWHERE);
   const lastTurnAt = lastAnswerAt();
   const spendBy = groupBy(spend, (r) => r.number);
-  const people = contacts.map((c) => personRow(c, { when, byNumber, spendBy, links, models, styles, privates }));
+  const disabled = disabledNumbers();
+  const people = contacts.map((c) => personRow(c, { when, byNumber, spendBy, links, models, styles, privates, disabled }));
   const owing = byPerson(spend.filter((r) => r.day === when.today), nameOf);
 
   return {
@@ -509,6 +510,20 @@ function privateChats(rows: ChatTurns[]): PrivateChats {
 /** A number's private chats, most recently active first, and its phone JID (last, if it has had no turns). */
 const chatsOf = (privates: PrivateChats, number: string) => [...new Set([...(privates.chats.get(number) ?? []), privateChat(number)])];
 
+/**
+ * Every private chat a number has had a turn in (as far back as turns are kept), and its phone JID: where a model the
+ * person's chats chose for themselves could be stored.
+ */
+export function privateChatsOf(number: string): string[] {
+  const rows = sql("SELECT DISTINCT chat_id AS chatId FROM turns WHERE number = ?").all(number) as { chatId: string }[];
+  return [...new Set([...rows.map((r) => r.chatId).filter(isPrivateChat), privateChat(number)])];
+}
+
+/** A chat's name as of its latest answered message, if it has had one. */
+export function chatNameOf(chatId: string): string | undefined {
+  return (sql("SELECT chat_name AS name FROM turns WHERE chat_id = ? ORDER BY at DESC LIMIT 1").get(chatId) as { name: string } | undefined)?.name;
+}
+
 type Links = { google: Set<string>; youtube: Set<string>; hevy: Set<string>; spotify: Set<string>; shops: Map<string, number> };
 
 /** Who linked which account, by number only (the tokens stay where they are). */
@@ -544,6 +559,7 @@ type PersonFacts = {
   models: Map<string, string>;
   styles: Styles;
   privates: PrivateChats;
+  disabled: Set<string>;
 };
 
 function personRow(contact: Contact, f: PersonFacts): PersonRow {
@@ -552,14 +568,16 @@ function personRow(contact: Contact, f: PersonFacts): PersonRow {
   const fromEnv = config.contacts.some((c) => c.number === number);
   const activity = f.byNumber.get(number);
   const own = f.spendBy.get(number) ?? [];
-  // Model and style: of their private chats that have one, the most recently active chat's.
+  // Model and style: of their private chats that have one, the most recently active chat's; else the model the
+  // dashboard gave the person.
   const chats = chatsOf(f.privates, number);
-  const ownModel = chats.map((chatId) => f.models.get(chatId)).find((model) => model !== undefined);
+  const ownModel = chats.map((chatId) => f.models.get(chatId)).find((model) => model !== undefined) ?? f.models.get(personKey(number));
   const style = chats.map((chatId) => f.styles.get(chatId)?.style).find((s) => s !== undefined);
   return {
     number,
     name: contact.name,
     admin,
+    disabled: f.disabled.has(number) && !admin,
     source: fromEnv ? "env" : "added",
     addedAt: fromEnv ? null : addedAt(number),
     messagesToday: activity?.today ?? 0,

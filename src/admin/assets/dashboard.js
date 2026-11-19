@@ -444,15 +444,15 @@
     }
   }
 
-  // The timed refresh waits while someone is mid-action: a confirmation open, or keyboard focus (not a mouse click)
-  // on something in the page that the refresh would replace. It waits three rounds at most, so a forgotten focus
-  // can't freeze the page.
+  // The timed refresh waits while someone is mid-action: a confirmation open, keyboard focus (not a mouse click) on
+  // something in the page that the refresh would replace, or a model picker in use (a refresh would close its list and
+  // undo the choice before "Ganti" is pressed). It waits three rounds at most, so a forgotten focus can't freeze the page.
   let deferred = 0;
   function busyHere() {
     if (dialog?.open) return true;
     const focused = document.activeElement;
-    const keyboard = focused?.matches?.(":focus-visible") ?? false;
-    return Boolean(focused && focused !== main && main.contains(focused) && keyboard && deferred < 3);
+    const engaged = focused?.matches?.(":focus-visible, select") ?? false;
+    return Boolean(focused && focused !== main && main.contains(focused) && engaged && deferred < 3);
   }
 
   function schedule() {

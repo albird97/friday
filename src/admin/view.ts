@@ -1,4 +1,6 @@
 import {
+  DEFAULT_MODEL,
+  MODEL_FAMILIES,
   RANGES,
   type AssetUrl,
   type Attention,
@@ -137,6 +139,9 @@ function modelName(model: string): string {
   if (!m) return model;
   return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
 }
+
+const FAMILY_LABELS: Record<(typeof MODEL_FAMILIES)[number], string> = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus", fable: "Fable" };
+const familyOf = (model: string) => MODEL_FAMILIES.find((family) => model.startsWith(`claude-${family}-`));
 
 type Fmt = ReturnType<typeof formatting>;
 
@@ -590,7 +595,12 @@ function section(id: Section, title: string, sub: Part, body: Part): Html {
   return html`<section class="section" id="${id}" aria-labelledby="h-${id}" data-section="${id}">${sectionHead(id, title, sub)}${body}</section>`;
 }
 
-function actionForm(ctx: ViewContext, action: string, button: Html, opts: { chat?: string; confirm?: { title: string; text: string; ok: string } } = {}): Html {
+function actionForm(
+  ctx: ViewContext,
+  action: string,
+  button: Html,
+  opts: { chat?: string; number?: string; confirm?: { title: string; text: string; ok: string } } = {},
+): Html {
   return html`<form method="post" action="/admin/action" class="inline-form"${
     opts.confirm
       ? new Html(
@@ -600,7 +610,27 @@ function actionForm(ctx: ViewContext, action: string, button: Html, opts: { chat
   }>
   <input type="hidden" name="csrf" value="${ctx.csrf}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="range" value="${ctx.range}">${
     opts.chat ? html`<input type="hidden" name="chat" value="${opts.chat}">` : ""
-  }${button}
+  }${opts.number ? html`<input type="hidden" name="number" value="${opts.number}">` : ""}${button}
+</form>`;
+}
+
+/**
+ * Picks the model of one person (`number`), one group (`chat`) or, with neither, the default. `own` is the choice in
+ * effect there (null: following the default); families are sent, and Friday runs each family's newest version.
+ */
+function modelForm(ctx: ViewContext, s: Snapshot, target: { number?: string; chat?: string; label: string }, own: string | null): Html {
+  const everywhere = !target.number && !target.chat;
+  const current = everywhere ? s.settings.model : own;
+  const family = current ? familyOf(current) : undefined;
+  return html`<form method="post" action="/admin/action" class="model-form">
+  <input type="hidden" name="csrf" value="${ctx.csrf}"><input type="hidden" name="action" value="setModel"><input type="hidden" name="range" value="${ctx.range}">${
+    target.number ? html`<input type="hidden" name="number" value="${target.number}">` : ""
+  }${target.chat ? html`<input type="hidden" name="chat" value="${target.chat}">` : ""}
+  <select class="select" name="model" aria-label="${target.label}">${
+    everywhere ? "" : html`<option value="${DEFAULT_MODEL}"${current ? "" : new Html(" selected")}>Bawaan</option>`
+  }${current && !family ? html`<option value="" selected disabled>${modelName(current)}</option>` : ""}${MODEL_FAMILIES.map(
+    (f) => html`<option value="${f}"${f === family ? new Html(" selected") : ""}>${FAMILY_LABELS[f]}</option>`,
+  )}</select><button class="btn btn-small" type="submit">Ganti</button>
 </form>`;
 }
 
@@ -969,16 +999,33 @@ function quotaCell(p: PersonRow, s: Snapshot, f: Fmt): Html {
   return html`<span class="cell-main">${f.int(p.messagesToday)}</span>${meter(Math.min(p.quotaToday, limit), limit, `Kuota pesan ${p.name} hari ini`, 0.8, 1)}<span class="cell-sub${over ? " text-serious" : ""}">${f.int(Math.min(p.quotaToday, limit))}/${limit} kuota${over ? ", kena batas" : ""}</span>`;
 }
 
-function people(s: Snapshot, f: Fmt): Html {
+/** The button that switches Friday off or on for this person (their row says which it is). The admin always stays on. */
+function accessCell(p: PersonRow, s: Snapshot, ctx: ViewContext): Html {
+  if (p.admin) return html`<span class="muted">Selalu aktif</span>`;
+  if (p.disabled) {
+    return actionForm(ctx, "enable", html`<button class="btn btn-small" type="submit">${icon("play")}<span>Aktifkan</span></button>`, { number: p.number });
+  }
+  return actionForm(ctx, "disable", html`<button class="btn btn-small btn-danger-quiet" type="submit">Nonaktifkan</button>`, {
+    number: p.number,
+    confirm: {
+      title: `Nonaktifkan ${p.name}?`,
+      text: `${s.botName} tidak akan membalas ${p.name} di chat pribadi maupun grup sampai diaktifkan lagi. Kontak, ingatan, jadwal dan akun terhubungnya tetap tersimpan.`,
+      ok: "Ya, nonaktifkan",
+    },
+  });
+}
+
+function people(s: Snapshot, ctx: ViewContext, f: Fmt): Html {
   const rows = s.people.map(
-    (p) => html`<tr>
-    <th scope="row" data-value="${p.name.toLowerCase()}"><span class="person">${p.admin ? html`<span class="person-badge" title="Admin">${icon("crown")}</span>` : html`<span class="person-badge person-badge-plain">${icon("person")}</span>`}<span class="person-words"><span class="person-name">${p.name}</span><span class="person-number">+${p.number}${p.source === "added" && p.addedAt ? ` · ditambah ${f.dateShort(p.addedAt)}` : ""}</span>${roleChips(p)}</span></span></th>
+    (p) => html`<tr${p.disabled ? new Html(' class="row-muted"') : ""}>
+    <th scope="row" data-value="${p.name.toLowerCase()}"><span class="person">${p.admin ? html`<span class="person-badge" title="Admin">${icon("crown")}</span>` : html`<span class="person-badge person-badge-plain">${icon("person")}</span>`}<span class="person-words"><span class="person-name">${p.name}${p.disabled ? html` ${chip("Nonaktif", "warning", icon("pause"))}` : ""}</span><span class="person-number">+${p.number}${p.source === "added" && p.addedAt ? ` · ditambah ${f.dateShort(p.addedAt)}` : ""}</span>${roleChips(p)}</span></span></th>
     <td class="num" data-label="Hari ini" data-value="${p.messagesToday}">${quotaCell(p, s, f)}</td>
     <td class="num" data-label="${s.range} hari" data-value="${p.messagesRange}"><span class="cell-main">${f.int(p.messagesRange)}</span><span class="cell-sub">pesan</span></td>
     <td class="num" data-label="Biaya bulan ini" data-value="${num4(p.dollarsMonth)}"><span class="cell-main">${f.usd(p.dollarsMonth)}</span><span class="cell-sub">hari ini ${f.usd(p.dollarsToday)}</span></td>
     <td data-label="Terakhir aktif" data-value="${p.lastActiveAt ?? 0}">${p.lastActiveAt ? html`<span title="${f.full(p.lastActiveAt)}">${f.ago(p.lastActiveAt)}</span>` : html`<span class="muted">belum pernah</span>`}</td>
     <td data-label="Akun terhubung" data-wide>${linkChips(p)}</td>
-    <td data-label="Model · gaya" data-wide>${p.ownModel || p.style ? html`<span class="chips">${p.ownModel ? chip(modelName(p.ownModel), "accent") : ""}${p.style ? chip(STYLE_NAMES[p.style] ?? p.style, "neutral") : ""}</span>` : html`<span class="muted">bawaan</span>`}</td>
+    <td data-label="Model · gaya" data-wide><span class="cell-stack">${modelForm(ctx, s, { number: p.number, label: `Model chat pribadi ${p.name}` }, p.ownModel)}${p.style ? chip(STYLE_NAMES[p.style] ?? p.style, "neutral") : ""}</span></td>
+    <td data-label="Akses" data-wide>${accessCell(p, s, ctx)}</td>
   </tr>`,
   );
   const guests = s.guests.length
@@ -1005,7 +1052,8 @@ function people(s: Snapshot, f: Fmt): Html {
     "orang",
     "Orang",
     `${s.people.length} kontak · ${s.settings.dailyMessageLimit ? `kuota ${s.settings.dailyMessageLimit} pesan per orang per hari (admin bebas)` : "tanpa kuota harian"}`,
-    html`<div class="panel panel-flush"><div class="tbl-wrap"><table class="tbl tbl-people tbl-stack" data-sortable>
+    html`<div class="panel default-model"><div class="default-model-words"><h3 class="panel-title">Model bawaan</h3><p class="panel-sub">Dipakai semua orang dan grup yang modelnya “Bawaan”. Dari termurah: Haiku, Sonnet, Opus, Fable. Selalu versi terbarunya, berlaku mulai pesan berikutnya.</p></div>${modelForm(ctx, s, { label: "Model bawaan semua chat" }, null)}</div>
+<div class="panel panel-flush"><div class="tbl-wrap"><table class="tbl tbl-people tbl-stack" data-sortable>
   <thead><tr>
     <th scope="col" data-sort="text">Nama</th>
     <th scope="col" class="num" data-sort="num">Hari ini</th>
@@ -1014,6 +1062,7 @@ function people(s: Snapshot, f: Fmt): Html {
     <th scope="col" data-sort="num">Terakhir aktif</th>
     <th scope="col">Akun terhubung</th>
     <th scope="col">Model · gaya</th>
+    <th scope="col">Akses</th>
   </tr></thead>
   <tbody>${rows}</tbody>
 </table></div></div>
@@ -1047,7 +1096,13 @@ function groups(s: Snapshot, ctx: ViewContext, f: Fmt): Html {
     <td data-label="Terakhir aktif" data-value="${g.lastActiveAt ?? 0}">${g.lastActiveAt ? html`<span title="${f.full(g.lastActiveAt)}">${f.ago(g.lastActiveAt)}</span>` : html`<span class="muted">belum pernah</span>`}</td>
     <td data-label="Konteks">${g.context ? chip("Baca semua", "accent", icon("eye")) : html`<span class="muted">Saat dipanggil</span>`}</td>
     <td data-label="Status" data-wide>${groupStatus(g, ctx, f)}</td>
-    <td data-label="Model · gaya">${g.model || g.style ? html`<span class="chips">${g.model ? chip(modelName(g.model), "accent") : ""}${g.style ? chip(STYLE_NAMES[g.style] ?? g.style, "neutral") : ""}</span>` : html`<span class="muted">bawaan</span>`}</td>
+    <td data-label="Model · gaya" data-wide><span class="cell-stack">${
+      g.inGroup
+        ? modelForm(ctx, s, { chat: g.chatId, label: `Model grup ${g.name}` }, g.model)
+        : g.model
+          ? chip(modelName(g.model), "accent")
+          : html`<span class="muted">bawaan</span>`
+    }${g.style ? chip(STYLE_NAMES[g.style] ?? g.style, "neutral") : ""}</span></td>
     <td class="num" data-label="Jadwal aktif" data-value="${g.schedules}">${g.schedules ? f.int(g.schedules) : html`<span class="muted">–</span>`}</td>
   </tr>`,
   );
@@ -1381,6 +1436,9 @@ const FLASH_TEXT: Record<Flash, string> = {
   resumed: "Friday aktif lagi di semua chat.",
   woke: "Grup itu aktif lagi.",
   signedOutOthers: "Perangkat lain sudah dikeluarkan.",
+  modelSet: "Model diganti. Berlaku mulai pesan berikutnya.",
+  disabled: "Orang itu dinonaktifkan. Friday tidak membalasnya sampai diaktifkan lagi.",
+  enabled: "Orang itu aktif lagi.",
 };
 
 /** What goes inside <main id="main">; also sent alone (?partial=1) for the 30-second refresh. */
@@ -1391,7 +1449,7 @@ ${overview(s, ctx, f)}
 ${periodBar(ctx)}
 ${costs(s, f)}
 ${activity(s, f)}
-${people(s, f)}
+${people(s, ctx, f)}
 ${groups(s, ctx, f)}
 ${schedules(s, f)}
 ${features(s, f)}

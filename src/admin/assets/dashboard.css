@@ -732,6 +732,69 @@ strong {
   height: 16px;
 }
 
+/* A model picker: the select and its button side by side, the size of a small button. */
+.model-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.select {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 0 30px 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a8aa8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat right 10px center / 14px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  appearance: none;
+}
+
+.select:hover {
+  background-color: var(--surface-2);
+}
+
+.select:focus-visible {
+  border-radius: 999px;
+}
+
+/* The people table has a picker and a button in every row: tighter cells keep it inside a laptop's width. */
+@media (min-width: 640px) {
+  .tbl-people :is(th, td):not(:first-child, :last-child) {
+    padding-inline: 12px;
+  }
+
+  .tbl.tbl-people td .chips {
+    min-width: 112px;
+  }
+}
+
+.model-form .btn {
+  padding: 0 10px;
+}
+
+/* The default model, above the people it applies to. */
+.default-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.default-model-words {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
 .btn-block {
   width: 100%;
   min-height: 46px;

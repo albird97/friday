@@ -9,7 +9,7 @@ import type {
 import { config } from "./config.js";
 import { chunk, SKIP, toWhatsApp } from "./format.js";
 import { memoriesFor, SHARED } from "./memory.js";
-import { currentModel } from "./model.js";
+import { currentModel, personOf } from "./model.js";
 import { recordTool, recordTurn, type Outcome } from "./monitor.js";
 import { buildSystemPrompt, systemBlocks } from "./prompt.js";
 import { isStale, loadSession, recapOf, saveSession, type Session } from "./session.js";
@@ -68,7 +68,7 @@ async function runTurn(session: Session, conv: Conversation): Promise<boolean> {
     client ??= new Anthropic({ maxRetries: 3 });
     const response = await client.beta.messages
       .stream({
-        model: currentModel(conv.key),
+        model: currentModel(conv.key, personOf(conv.key, conv.usageBy.number)),
         max_tokens: 32_000,
         betas: BETAS,
         fallbacks: "default",

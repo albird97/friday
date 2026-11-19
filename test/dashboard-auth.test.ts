@@ -1,4 +1,4 @@
-import { ADMIN, DASHBOARD } from "./setup.js";
+import { ADMIN, DASHBOARD, WIFE } from "./setup.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,7 +13,9 @@ import { snapshot } from "../src/admin/data.js";
 import { hashPassword, isPasswordHash, verifyPassword } from "../src/admin/password.js";
 import { asset, blockNotices, describeAgent, handleAdmin } from "../src/admin/server.js";
 import { config } from "../src/config.js";
+import { isDisabled, setDisabled } from "../src/contacts.js";
 import { db } from "../src/db.js";
+import { chatModel, currentModel, personModel, setChatModel, setModel, setPersonModel } from "../src/model.js";
 import { activePauses, EVERYWHERE, pause, resume } from "../src/pause.js";
 import type { Outbox } from "../src/types.js";
 import { startWeb } from "../src/web.js";
@@ -498,6 +500,75 @@ describe("dashboard actions", () => {
     assert.equal(wake.headers.get("location"), "/admin?range=90&done=woke#grup");
     assert.equal(activePauses().some((p) => p.chatId === group), false);
     assert.equal(stopped(), true);
+  });
+
+  it("setModel gives a person, a group or every chat the newest model of a family, and tells the admin", async (t) => {
+    const { cookie, csrf } = await signedIn("203.0.113.46");
+    const post = (form: Record<string, string>) => call("/admin/action", { cookie, form: { csrf, action: "setModel", ...form } });
+    const before = currentModel();
+    const own = `${WIFE.number}@s.whatsapp.net`;
+    const group = "120363000000000031@g.us";
+    t.after(() => {
+      setModel(before);
+      setPersonModel(WIFE.number, undefined);
+      setChatModel(own, undefined);
+      setChatModel(group, undefined);
+    });
+
+    setChatModel(own, "claude-opus-5-5"); // an earlier /switch in her chat
+    const person = await post({ number: WIFE.number, model: "haiku", range: "7" });
+    assert.equal(person.status, 303);
+    assert.equal(person.headers.get("location"), "/admin?range=7&done=modelSet#orang");
+    assert.equal(personModel(WIFE.number), "claude-haiku-5-5");
+    assert.equal(chatModel(own), undefined, "her chat's older choice no longer wins over it");
+    assert.equal(currentModel(own, WIFE.number), "claude-haiku-5-5");
+    assert.equal(toAdmin().length, 1);
+    assert.match(toAdmin()[0], new RegExp(`${WIFE.name}.*claude-haiku-5-5.*dashboard`));
+    await post({ number: WIFE.number, model: "haiku" });
+    assert.equal(toAdmin().length, 1, "already that model: nothing new to tell");
+    await post({ number: WIFE.number, model: "default" });
+    assert.equal(personModel(WIFE.number), undefined);
+    assert.equal(currentModel(own, WIFE.number), before);
+
+    const inGroup = await post({ chat: group, model: "sonnet" });
+    assert.equal(inGroup.headers.get("location"), "/admin?range=30&done=modelSet#grup");
+    assert.equal(chatModel(group), "claude-sonnet-5-5");
+    await post({ chat: group, model: "default" });
+    assert.equal(chatModel(group), undefined);
+
+    const everywhere = await post({ model: "fable" });
+    assert.equal(everywhere.status, 303);
+    assert.equal(currentModel(), "claude-fable-5-1");
+    assert.match(toAdmin().at(-1)!, /Model bawaan sekarang \*claude-fable-5-1\*/);
+
+    const told = toAdmin().length;
+    for (const form of [{ model: "default" }, { model: "gemini" }, { number: "6280000000000", model: "haiku" }, { chat: "bukan-grup", model: "haiku" }, { chat: EVERYWHERE, model: "haiku" }, {}] as Record<string, string>[]) {
+      assert.equal((await post(form)).status, 400, JSON.stringify(form));
+    }
+    assert.equal(currentModel(), "claude-fable-5-1");
+    assert.equal(toAdmin().length, told);
+  });
+
+  it("disable and enable switch a contact off and on, but never the admin", async (t) => {
+    t.after(() => setDisabled(WIFE.number, false));
+    const { cookie, csrf } = await signedIn("203.0.113.47");
+    const post = (action: string, number: string) => call("/admin/action", { cookie, form: { csrf, action, number, range: "90" } });
+
+    const off = await post("disable", WIFE.number);
+    assert.equal(off.status, 303);
+    assert.equal(off.headers.get("location"), "/admin?range=90&done=disabled#orang");
+    assert.equal(isDisabled(WIFE.number), true);
+    assert.match(toAdmin()[0], new RegExp(`${WIFE.name} dinonaktifkan dari dashboard`));
+    await post("disable", WIFE.number);
+    assert.equal(toAdmin().length, 1, "already off: nothing new to tell");
+
+    for (const number of [ADMIN.number, "6280000000000", ""]) assert.equal((await post("disable", number)).status, 400, number);
+    assert.equal(isDisabled(ADMIN.number), false);
+
+    const on = await post("enable", WIFE.number);
+    assert.equal(on.headers.get("location"), "/admin?range=90&done=enabled#orang");
+    assert.equal(isDisabled(WIFE.number), false);
+    assert.equal(toAdmin().length, 2);
   });
 
   it("refuse without the session's CSRF token, from another origin, or signed out, and change nothing", async () => {

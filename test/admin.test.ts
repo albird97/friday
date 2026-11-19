@@ -4,10 +4,11 @@ import fs from "node:fs";
 import { beforeEach, describe, it } from "node:test";
 import { handleIncoming, type Incoming } from "../src/bot.js";
 import { runTool, toolsFor } from "../src/tools.js";
-import { currentModel, newestOf } from "../src/model.js";
+import { currentModel, newestOf, setPersonModel } from "../src/model.js";
 import { parseDuration } from "../src/pause.js";
 import { duration } from "../src/status.js";
-import { findContact } from "../src/contacts.js";
+import { findContact, isDisabled, setDisabled } from "../src/contacts.js";
+import { db } from "../src/db.js";
 import { imagesEnabled } from "../src/images.js";
 import type { Outbox } from "../src/types.js";
 import { welcomeMessage } from "../src/welcome.js";
@@ -41,6 +42,8 @@ const inGroup = (from: { name: string; number: string }, text: string): Incoming
   addressed: true,
 });
 const answer = (t: string) => claude.replies.push({ content: [{ type: "text", text: t }], stop_reason: "end_turn" });
+/** Tests share a day, and DAILY_MESSAGE_LIMIT is 3: gives someone their messages back. */
+const freshQuota = (who: { number: string }) => db.prepare("DELETE FROM usage WHERE number = ?").run(who.number);
 
 beforeEach(() => {
   claude.reset();
@@ -270,6 +273,34 @@ describe("secret admin commands", () => {
     assert.equal(currentModel(private_(HANA.number)), "claude-opus-5-5");
   });
 
+  it("a model given to a person in the dashboard answers their private chats, until a chat picks its own", async (t) => {
+    setPersonModel(WIFE.number, "claude-haiku-5-5");
+    t.after(() => setPersonModel(WIFE.number, undefined));
+    freshQuota(WIFE);
+    const lid = { ...dm(WIFE, "halo dari chat lid"), chat: { ...dm(WIFE, "").chat, chatId: "998877665544@lid" } };
+    for (const incoming of [dm(WIFE, "halo"), lid]) {
+      answer("Halo.");
+      await handleIncoming(incoming, outbox);
+      assert.equal(claude.requests.at(-1)!.body.model, "claude-haiku-5-5", incoming.chat.chatId);
+    }
+    for (const incoming of [inGroup(WIFE, "Friday, halo"), dm(ADMIN, "halo")]) {
+      answer("Halo.");
+      await handleIncoming(incoming, outbox);
+      assert.equal(claude.requests.at(-1)!.body.model, "claude-opus-5-5", "groups and other people keep the default");
+    }
+
+    sent = [] as Sent[];
+    await handleIncoming(dm(WIFE, "/switch"), outbox);
+    assert.match(sent[0].text!, /Model di chat ini: \*claude-haiku-5-5\* \(ikut default\)/);
+    await handleIncoming(dm(WIFE, "/switch sonnet"), outbox);
+    freshQuota(WIFE);
+    answer("Halo.");
+    await handleIncoming(dm(WIFE, "halo"), outbox);
+    assert.equal(claude.requests.at(-1)!.body.model, "claude-sonnet-5-5", "the chat's own choice wins");
+    await handleIncoming(dm(WIFE, "/switch default"), outbox);
+    assert.match(sent.at(-1)!.text!, /kembali ikut model default, \*claude-haiku-5-5\*/);
+  });
+
   it("nobody else can switch models", async () => {
     const gita = { name: "Gita", number: "6288888888888" };
     answer("Hmm?");
@@ -324,6 +355,28 @@ describe("secret admin commands", () => {
     const offered = async (from: { name: string; number: string }) => JSON.stringify(await toolsFor(dm(from, "").chat));
     assert.match(await offered(ADMIN), /send_group_message/);
     assert.doesNotMatch(await offered(WIFE), /send_group_message/);
+  });
+
+  it("someone switched off in the dashboard is ignored everywhere until switched on again, and never the admin", async (t) => {
+    assert.equal(setDisabled(WIFE.number, true), true);
+    t.after(() => setDisabled(WIFE.number, false));
+    assert.equal(setDisabled(WIFE.number, true), false, "already off");
+    for (const incoming of [dm(WIFE, "halo"), inGroup(WIFE, "Friday, halo"), dm(WIFE, "/help")]) await handleIncoming(incoming, outbox);
+    assert.equal(claude.requests.length, 0);
+    assert.equal(sent.length, 0, "not a word, commands included");
+
+    await handleIncoming(dm(ADMIN, "/contacts"), outbox);
+    assert.match(sent[0].text!, new RegExp(`${WIFE.name} \\(\\+${WIFE.number}\\) — nonaktif`));
+    assert.doesNotMatch(sent[0].text!, new RegExp(`${ADMIN.name}.*nonaktif`));
+
+    assert.equal(setDisabled(ADMIN.number, true), false);
+    assert.equal(isDisabled(ADMIN.number), false);
+
+    setDisabled(WIFE.number, false);
+    freshQuota(WIFE);
+    answer("Halo lagi.");
+    await handleIncoming(dm(WIFE, "halo"), outbox);
+    assert.equal(sent.at(-1)!.text, "Halo lagi.");
   });
 
   it("/help shows the admin every command, and nobody else the admin ones", async () => {

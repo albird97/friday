@@ -2,7 +2,8 @@ import "./setup.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderDashboard, renderLogin, renderMain, renderMessage } from "../src/admin/view.js";
-import type { Snapshot, ViewContext } from "../src/admin/types.js";
+import { MODEL_FAMILIES, type Snapshot, type ViewContext } from "../src/admin/types.js";
+import { FAMILIES } from "../src/model.js";
 import { sampleSnapshot } from "./dashboard-fixture.js";
 
 // The dashboard's HTML: everything a person typed is escaped, private things stay private, and every state renders.
@@ -101,6 +102,37 @@ describe("dashboard page", () => {
     const html = renderMain(sampleSnapshot(), ctx);
     assert.match(html, /name="action" value="wake"><input type="hidden" name="range" value="30"><input type="hidden" name="chat" value="120363000000000003@g.us">/);
     assert.match(html, /name="action" value="signOutOthers"/);
+  });
+
+  it("offers a model picker for the default, each person and each group Friday is in", () => {
+    const s = sampleSnapshot();
+    const html = renderMain(s, ctx);
+    const pickers = [...html.matchAll(/<form method="post" action="\/admin\/action" class="model-form">[\s\S]*?<\/form>/g)].map(([form]) => form);
+    assert.equal(pickers.length, 1 + s.people.length + s.groups.filter((g) => g.inGroup).length);
+    assert.deepEqual([...MODEL_FAMILIES].sort(), [...FAMILIES].sort(), "the picker offers what /switch does");
+
+    const [everywhere] = pickers;
+    assert.doesNotMatch(everywhere, /name="(number|chat)"|value="default"/, "the default has no target, and can't follow itself");
+    assert.match(everywhere, /<option value="opus" selected>/);
+
+    const own = pickers.find((form) => form.includes(`name="number" value="${s.people[1].number}"`))!;
+    assert.match(own, /<option value="sonnet" selected>/, "someone with their own model");
+    const follows = pickers.find((form) => form.includes(`name="number" value="${s.people[2].number}"`))!;
+    assert.match(follows, /<option value="default" selected>Bawaan<\/option>/);
+    assert.ok(pickers.some((form) => form.includes(`name="chat" value="${s.groups[0].chatId}"`)));
+  });
+
+  it("lets the admin switch anyone but themselves off, and back on", () => {
+    const s = sampleSnapshot();
+    const html = renderMain(s, ctx);
+    const forms = (action: string) => [...html.matchAll(new RegExp(`name="action" value="${action}">[\\s\\S]*?<\\/form>`, "g"))].map(([form]) => form);
+    const numbersIn = (action: string) => forms(action).map((form) => /name="number" value="(\d+)"/.exec(form)![1]);
+    const off = s.people.filter((p) => p.disabled).map((p) => p.number);
+    assert.ok(off.length > 0);
+    assert.deepEqual(numbersIn("enable"), off);
+    assert.deepEqual(numbersIn("disable"), s.people.filter((p) => !p.disabled && !p.admin).map((p) => p.number));
+    assert.match(html, /data-confirm-title="Nonaktifkan Sarah\?"/);
+    assert.match(html, /Selalu aktif/, "the admin");
   });
 
   it("describes trouble in words, worst first", () => {

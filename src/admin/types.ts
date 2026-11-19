@@ -65,6 +65,8 @@ export type PersonRow = {
   number: string;
   name: string;
   admin: boolean;
+  /** Switched off in the dashboard: Friday ignores them everywhere. Never the admin. */
+  disabled: boolean;
   /** env = ALLOWED_CONTACTS in .env, added = /add over WhatsApp. */
   source: "env" | "added";
   addedAt: number | null;
@@ -77,7 +79,7 @@ export type PersonRow = {
   dollarsRange: number;
   lastActiveAt: number | null;
   links: { google: boolean; youtube: boolean; hevy: boolean; spotify: boolean; shopeeShops: number };
-  /** Model and style of their private chat, when not the default. */
+  /** Model and style of their private chat, when not the default (the model: /switch there, or set in the dashboard). */
   ownModel: string | null;
   style: string | null;
   can: { errands: boolean; onehub: boolean; smartlife: boolean; switchModel: boolean };
@@ -254,12 +256,21 @@ export type Snapshot = {
 // What server.ts hands view.ts besides the Snapshot.
 
 /** A note after an action, from ?done=… on the redirect. */
-export type Flash = "stopped" | "resumed" | "woke" | "signedOutOthers";
-export const FLASHES: readonly Flash[] = ["stopped", "resumed", "woke", "signedOutOthers"];
+export type Flash = "stopped" | "resumed" | "woke" | "signedOutOthers" | "modelSet" | "disabled" | "enabled";
+export const FLASHES: readonly Flash[] = ["stopped", "resumed", "woke", "signedOutOthers", "modelSet", "disabled", "enabled"];
 
-/** POST /admin/action, field `action` (wake also sends `chat`, the group's chat id). */
-export type AdminAction = "stop" | "resume" | "wake" | "signOutOthers";
-export const ACTIONS: readonly AdminAction[] = ["stop", "resume", "wake", "signOutOthers"];
+/**
+ * POST /admin/action, field `action`. wake also sends `chat`, the group's chat id. setModel sends `model` (a family, or
+ * "default") and one of `number` (a contact), `chat` (a group) or neither (the default of every chat). disable and
+ * enable send `number`.
+ */
+export type AdminAction = "stop" | "resume" | "wake" | "signOutOthers" | "setModel" | "disable" | "enable";
+export const ACTIONS: readonly AdminAction[] = ["stop", "resume", "wake", "signOutOthers", "setModel", "disable", "enable"];
+
+/** setModel's `model` for "no own choice": follow the default. */
+export const DEFAULT_MODEL = "default";
+/** The families setModel accepts, cheapest first (the same as model.ts FAMILIES; a test keeps them equal). */
+export const MODEL_FAMILIES = ["haiku", "sonnet", "opus", "fable"] as const;
 
 /** asset("dashboard.css") → "/admin/assets/dashboard.css?v=<hash>". */
 export type AssetUrl = (file: string) => string;
