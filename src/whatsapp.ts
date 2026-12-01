@@ -8,6 +8,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   getUrlFromDirectPath,
   isJidGroup,
   isLidUser,
@@ -94,6 +95,18 @@ const fromProduct = (p: Awaited<ReturnType<WASocket["productCreate"]>>): Catalog
   description: p.description,
   status: p.reviewStatus?.whatsapp,
 });
+
+/**
+ * The WhatsApp Web version to connect as. WhatsApp refuses old ones with a 405 (since 1 Dec 2026 the one Baileys
+ * publishes, which is only bumped by hand), so ask WhatsApp itself. Neither lookup throws: each answers with the
+ * version bundled in Baileys when it fails, and isLatest says which it was.
+ */
+async function webVersion() {
+  const live = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
+  if (live.isLatest) return live.version;
+  console.warn("Couldn't look up the live WhatsApp Web version, using the one Baileys publishes.", live.error);
+  return (await fetchLatestBaileysVersion()).version;
+}
 
 /** Connects to WhatsApp as a linked device and feeds incoming messages to `onMessage`. */
 export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) => void): Promise<Outbox> {
@@ -286,7 +299,7 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
 
   async function connect(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
-    const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+    const version = await webVersion();
     sock = makeWASocket({
       version,
       auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },

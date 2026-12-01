@@ -122,6 +122,7 @@ const ERRAND_STATUS: Record<string, [label: string, tone: Tone]> = {
 const DISCONNECTS: Record<string, string> = {
   "401": "dikeluarkan dari WhatsApp",
   "403": "ditolak WhatsApp",
+  "405": "versi WhatsApp Web ditolak",
   "408": "koneksi habis waktu",
   "411": "perangkat tidak cocok",
   "428": "koneksi ditutup",
