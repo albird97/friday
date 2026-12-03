@@ -96,6 +96,16 @@ its messages, or starts a message with **"Friday,"** (or "hey Friday"). Anyone i
 (set `GROUP_ACCESS=contacts` to limit it to your contacts). By default it reads only those messages; with `/context on`
 in a group it also reads the rest of the conversation there, so it knows what people were talking about.
 
+**Long conversations and memory:** a chat's conversation starts over after an hour of quiet or once it grows long
+(`SESSION_IDLE_HOURS`, `SESSION_MAX_TOKENS`), which keeps every message cheap. What carries over is the last few
+messages plus a short summary of everything before, written by a small model (`FRIDAY_SUMMARY_MODEL`, Haiku) and
+folded into the next one each time, so a long conversation keeps its facts, decisions and open ends. In that same call
+Friday also learns lasting facts about the people (preferences, family names, birthdays…) and saves them as that chat's
+own memories, as if someone had said "remember this", so it knows them in every later conversation. At most 5 per
+conversation, and none once a chat has 60 memories; never shared to other chats, never passwords, card numbers or data
+from linked accounts. Ask "what do you remember about me?" to see them and "forget #12" to drop one.
+`FRIDAY_AUTO_MEMORY=off` keeps only what people explicitly ask it to remember.
+
 Things to try:
 
 - "Remind me to pay the electricity bill on the 25th at 9am, every month"
@@ -169,7 +179,10 @@ laptop, in Indonesian, light or dark. It refreshes itself every 30 seconds and s
   failing, spending past the alert, schedules stuck, memory or disk nearly full, an old backup, failed sign-ins, people
   asking for access). The WhatsApp connection, Claude's last answer, the next schedule and the server at a glance, and
   today's and this month's cost (with the month-end estimate), messages, reply time and people helped.
-- **Biaya:** cost per day against the alert line, per person, per model, tokens, web searches and what the cache saved.
+- **Biaya:** cost per day against the alert line, per person, per model, tokens, web searches and what the cache saved,
+  and tokens in the last 5 hours and the last 7 days, all told and per person, as a percentage of your own budget
+  (`USAGE_LIMIT_5H_TOKENS`, `USAGE_LIMIT_WEEK_TOKENS`). Those budgets are Friday's own and only shown: an API key has
+  no 5-hour or weekly limit (those belong to claude.ai subscriptions, which can't power Friday).
 - **Aktivitas:** messages per day (private and group), reply times, a day-and-hour map of when Friday is busy (the
   quietest hour is the time to deploy), and which tools Claude uses and how often they fail.
 - **Orang** and **Grup:** every contact with today's quota, messages, cost, last activity, linked accounts, own model and
@@ -428,11 +441,21 @@ adviser, and never decides how much of their money to risk.
 - **Claude** is pay-as-you-go on your API key (there's no free tier). With Opus 5.5 a typical message costs roughly
   $0.01–0.04, and a document $0.05–0.15. Prompt caching keeps repeat context cheap. To spend less, set
   `FRIDAY_MODEL=claude-sonnet-5-5` (about half) or `claude-haiku-5-5` (much cheaper, less capable). Usage per message
-  is printed in the console; your spend is on the [Claude Console](https://console.anthropic.com).
+  is printed in the console; your spend is on the [Claude Console](https://console.anthropic.com). Summarizing a
+  finished conversation (and learning from it) is one small Haiku call, a fraction of a cent, billed to whoever spoke.
 - **Pictures** are free with Cloudflare Workers AI: the free plan gives 10,000 "neurons" a day, about 90 images. If
   the allowance runs out, Friday says so and it resets the next day. (`IMAGE_PROVIDER=gemini` uses Google's Nano
   Banana instead — better at photo edits, but Google charges for every image; there's no free tier.)
 - **WhatsApp** linking is free.
+
+## Claude provider
+
+By default Friday talks to the Claude Messages API itself (`FRIDAY_AI_PROVIDER=anthropic-api`). It can instead run each
+turn through the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) (`claude-agent-sdk`): Claude
+Code as a library, with Friday's own tools served to it over MCP and its shell, file and subagent tools switched off.
+Both bill your **API key**. A Claude Pro/Max subscription can't power Friday: Anthropic allows subscription sign-ins
+only for your own use of its apps, not for a service that answers other people. How to switch, check and roll back:
+[docs/ai-provider.md](docs/ai-provider.md).
 
 ## Settings
 
@@ -446,6 +469,8 @@ Everything is in `data/` (not committed to git):
 - `whatsapp-auth/` — the WhatsApp login. Delete it to unlink and scan again.
 - `friday.db` — conversations, reminders, memories, contacts (SQLite)
 - `images/` — photos and pictures, kept 30 days so they can be edited
+- `claude-agent/` — only with `FRIDAY_AI_PROVIDER=claude-agent-sdk`: Claude Code's copy of each live conversation,
+  deleted once the chat's session ends
 
 Back up `data/` to keep everything when moving machines.
 

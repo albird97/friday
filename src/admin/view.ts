@@ -12,6 +12,7 @@ import {
   type ScheduleRow,
   type Section,
   type Snapshot,
+  type TokenWindow,
   type ViewContext,
 } from "./types.js";
 
@@ -899,8 +900,37 @@ function costs(s: Snapshot, f: Fmt): Html {
       ? html`<ul class="mini-list">${s.costs.models.map((m) => html`<li><span>${modelName(m.model)}</span><span class="num">${f.usd(m.dollars)}</span></li>`)}</ul>`
       : html`<p class="fact-sub">Belum ada.</p>`
   }</div>
-</div>`,
+</div>
+${tokenUse(s, f)}`,
   );
+}
+
+/** Tokens in the last 5 hours and 7 days, against Friday's own budget (USAGE_LIMIT_*), all told and per person. */
+function tokenUse(s: Snapshot, f: Fmt): Html {
+  const t = s.tokenWindows;
+  const share = (value: number, limit: number, total: number) => (limit > 0 ? `${f.pct(value / limit)} batas` : total > 0 ? `${f.pct(value / total)} total` : "–");
+  const windowFact = (label: string, w: TokenWindow, limit: number, setting: string) =>
+    html`<div class="fact"><p class="fact-label">${label}</p><p class="fact-value">${f.compact(w.total)} token</p>${
+      limit > 0
+        ? html`<div class="kpi-meter">${meter(w.total, limit, `${label}: ${f.compact(w.total)} dari batas ${f.compact(limit)} token`, 0.8, 1)}<p class="kpi-note">${f.pct(w.total / limit)} dari batas ${f.compact(limit)}</p></div>`
+        : html`<p class="fact-sub">Belum ada batas (${setting} di .env)</p>`
+    }<p class="fact-sub">baru ${f.compact(w.fresh)} · cache ${f.compact(w.cached)} · balasan ${f.compact(w.output)} · ≈ ${f.usd(w.dollars)}</p></div>`;
+  const people = t.people.length
+    ? html`<div class="tbl-wrap"><table class="tbl tbl-compact"><thead><tr><th scope="col">Nama</th><th scope="col" class="num">5 jam</th><th scope="col" class="num">7 hari</th></tr></thead><tbody>${t.people.map(
+        (p) => html`<tr><th scope="row">${p.name}</th>
+  <td class="num"><span class="cell-main">${f.compact(p.fiveHours)}</span><span class="cell-sub">${share(p.fiveHours, t.limits.fiveHours, t.fiveHours.total)}</span></td>
+  <td class="num"><span class="cell-main">${f.compact(p.week)}</span><span class="cell-sub">${share(p.week, t.limits.week, t.week.total)}</span></td></tr>`,
+      )}</tbody></table></div>`
+    : emptyState("Belum ada pemakaian dalam 7 hari terakhir.");
+  return html`<div class="facts">
+  ${windowFact("5 jam terakhir", t.fiveHours, t.limits.fiveHours, "USAGE_LIMIT_5H_TOKENS")}
+  ${windowFact("7 hari terakhir", t.week, t.limits.week, "USAGE_LIMIT_WEEK_TOKENS")}
+</div>
+${panel({
+  title: "Token per orang",
+  sub: "Input, cache dan balasan, bergulir. Batasnya milik Friday sendiri dan tidak membatasi siapa pun: kunci API tidak punya batas 5 jam atau mingguan seperti langganan claude.ai.",
+  body: people,
+})}`;
 }
 
 // ── Aktivitas ────────────────────────────────────────────────────────────────────────────────────────────────────

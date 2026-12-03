@@ -292,7 +292,18 @@ for (const [table, column, type] of [
   ["reminders", "kind", "TEXT NOT NULL DEFAULT 'reminder'"],
   ["reminders", "chat_name", "TEXT"],
   ["reminders", "last_said", "TEXT"],
+  // The Claude Agent SDK's own session id for this chat (src/ai/claude-agent.ts); NULL with the anthropic-api provider.
+  ["sessions", "agent_session", "TEXT"],
+  // A summary of the conversations before this one (src/ai/summary.ts), folded into each next one.
+  ["sessions", "summary", "TEXT"],
+  // When it was used (epoch ms), for the dashboard's last-5-hours and last-7-days token use. 0 = recorded before this
+  // column: those rows only count by day.
+  ["token_usage", "at", "INTEGER NOT NULL DEFAULT 0"],
 ] as const) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
+// One Agent SDK session never serves two chats: a second chat claiming the same id fails to save instead of reading
+// the first one's conversation.
+db.exec("CREATE INDEX IF NOT EXISTS token_usage_at ON token_usage (at)");
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS sessions_agent_session ON sessions (agent_session) WHERE agent_session IS NOT NULL");

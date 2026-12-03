@@ -17,6 +17,23 @@ const Env = z.object({
   GEMINI_IMAGE_MODEL: z.string().default("gemini-nano-banana-2.1"),
   FRIDAY_MODEL: z.string().default("claude-opus-5-5"),
   FRIDAY_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
+  // Who runs Claude's turns (src/ai/). "anthropic-api" calls the Messages API directly (the original, still the
+  // default); "claude-agent-sdk" runs each turn through the Claude Agent SDK (Claude Code as a library). Both bill the
+  // ANTHROPIC_API_KEY: Anthropic doesn't allow a Pro/Max subscription to answer other people, and Friday answers many.
+  FRIDAY_AI_PROVIDER: z.enum(["anthropic-api", "claude-agent-sdk"]).default("anthropic-api"),
+  // Tried when the provider above fails before saying anything or running a tool (so nothing is sent or done twice).
+  // Empty = no fallback.
+  FRIDAY_AI_FALLBACK: z.enum(["", "anthropic-api", "claude-agent-sdk"]).default(""),
+  // One turn may take this long. For anthropic-api it is each request's timeout, as before (the SDK's 10 minutes).
+  FRIDAY_AI_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(600),
+  // claude-agent-sdk only. Each running turn is a Claude Code process of a few hundred MB, and Friday's service is
+  // capped at MemoryMax=480M (scripts/linux-service.sh): more than one at a time needs a higher cap first.
+  CLAUDE_AGENT_MAX_CONCURRENT: z.coerce.number().int().positive().default(1),
+  // Where Claude Code keeps its settings and conversations; empty = DATA_DIR/claude-agent (the only writable place
+  // under systemd). Never the server user's own ~/.claude, so no stored claude.ai sign-in can be picked up.
+  CLAUDE_AGENT_DIR: z.string().default(""),
+  // Optional: a Claude Code executable to use instead of the one bundled with the SDK.
+  CLAUDE_AGENT_EXECUTABLE: z.string().default(""),
   BOT_NAME: z.string().default("Friday"),
   TIMEZONE: z.string().default("Asia/Jakarta"),
   // "Albert=6281234567890, Sarah=6289876543210" — who may talk to the bot in private chats.
@@ -32,6 +49,12 @@ const Env = z.object({
   // A chat's conversation starts fresh after this much silence, or once it grows past this many tokens.
   SESSION_IDLE_HOURS: z.coerce.number().positive().default(1),
   SESSION_MAX_TOKENS: z.coerce.number().positive().default(40_000),
+  // When it starts fresh, this model writes a short summary of everything before, so a long conversation keeps its
+  // context without re-sending all of it every message (src/ai/summary.ts). Empty = only the last messages carry over.
+  FRIDAY_SUMMARY_MODEL: z.string().default("claude-haiku-5-5"),
+  // Long-term memory: in that same call, lasting facts about the people (preferences, family, birthdays…) are saved as
+  // the chat's own memories, as if they had said "remember this". "off" = only what `remember` saves.
+  FRIDAY_AUTO_MEMORY: z.enum(["on", "off"]).default("on").transform((v) => v === "on"),
   LOG_LEVEL: z.string().default("info"),
   // onehub (the business back office). Numbers that may use it, in private chats only: "6281234567890,6289876543210".
   ONEHUB_USERS: z.string().default(""),
@@ -84,6 +107,11 @@ const Env = z.object({
   // Tell the admin (never block anyone) when Claude spending today passes these estimated dollar amounts. 0 = off.
   USAGE_ALERT_DAILY_TOTAL: z.coerce.number().min(0).default(20),
   USAGE_ALERT_DAILY_PERSON: z.coerce.number().min(0).default(5),
+  // The dashboard's token meters: tokens (input, cache and output together, everyone) Friday may use in any 5 hours and
+  // any 7 days, shown as a percentage. Friday's own budget, never enforced: the API key has no such windows (those
+  // are claude.ai subscription limits, which don't apply to it). 0 = show the totals without a percentage.
+  USAGE_LIMIT_5H_TOKENS: z.coerce.number().int().min(0).default(0),
+  USAGE_LIMIT_WEEK_TOKENS: z.coerce.number().int().min(0).default(0),
   // Only for showing dollar estimates in rupiah (/status).
   USD_TO_IDR: z.coerce.number().positive().default(16_500),
   // The dashboard at PUBLIC_URL/admin: the username, and the password as a scrypt hash (never the password itself).
@@ -127,4 +155,5 @@ export const config = {
   authDir: path.join(env.DATA_DIR, "whatsapp-auth"),
   dbPath: path.join(env.DATA_DIR, "friday.db"),
   outboxDir: path.join(env.DATA_DIR, "outbox"),
+  agentDir: path.resolve(env.CLAUDE_AGENT_DIR || path.join(env.DATA_DIR, "claude-agent")),
 };

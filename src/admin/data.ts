@@ -23,7 +23,7 @@ import { fromLocal, localDay } from "../time.js";
 import { transcriptionEnabled } from "../transcribe.js";
 import type { Outbox } from "../types.js";
 import { costOf, type Usage } from "../usage.js";
-import type { Attention, DayStat, ErrandRow, GroupRow, GuestRow, PersonRow, RangeDays, ScheduleRow, Severity, Snapshot, ToolStat } from "./types.js";
+import type { Attention, DayStat, ErrandRow, GroupRow, GuestRow, PersonRow, RangeDays, ScheduleRow, Severity, Snapshot, TokenWindow, ToolStat } from "./types.js";
 
 // The dashboard's Snapshot (see types.ts), read from the database and the running process. It runs every 30 seconds
 // while the page is open, so each query is prepared once and adds up in SQL, and the slow parts (WhatsApp's list of
@@ -140,6 +140,7 @@ export async function snapshot(opts: SnapshotOptions): Promise<Snapshot> {
     month: monthOf(when, now, spend),
     daily,
     costs: costsOf(spendInRange, nameOf),
+    tokenWindows: tokenWindows(now, nameOf),
 
     activity: {
       total: sum(daily.map((d) => d.messages)),
@@ -265,6 +266,51 @@ function spending(from: string, to: string): Spend[] {
 }
 
 const dollarsOf = (rows: Spend[]) => sum(rows.map((r) => r.dollars));
+
+/**
+ * Token use in the last 5 hours and the last 7 days (rolling), all told and per person. Rows recorded before
+ * token_usage.at existed (at = 0) have only their day: they count toward the 7 days by day, never toward the 5 hours.
+ */
+function tokenWindows(now: number, nameOf: (number: string) => string): Snapshot["tokenWindows"] {
+  const fiveHoursAgo = now - 5 * HOUR;
+  const weekAgo = now - 7 * DAY;
+  const rows = sql(
+    `SELECT number, model, at >= ? AS recent, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite5m,
+            SUM(cache_write_1h) AS cacheWrite1h, SUM(output) AS output, SUM(web_searches) AS webSearches
+       FROM token_usage WHERE at >= ? OR (at = 0 AND day > ?) GROUP BY number, model, recent`,
+  ).all(fiveHoursAgo, weekAgo, localDay(new Date(weekAgo))) as (Usage & { number: string; model: string; recent: number })[];
+  const empty = (): TokenWindow => ({ total: 0, fresh: 0, cached: 0, output: 0, dollars: 0 });
+  const add = (w: TokenWindow, r: Usage & { model: string }) => {
+    const fresh = r.input + r.cacheWrite5m + r.cacheWrite1h;
+    w.fresh += fresh;
+    w.cached += r.cacheRead;
+    w.output += r.output;
+    w.total += fresh + r.cacheRead + r.output;
+    w.dollars += costOf(r.model, r);
+  };
+  const fiveHours = empty();
+  const week = empty();
+  const people = new Map<string, { fiveHours: TokenWindow; week: TokenWindow }>();
+  for (const r of rows) {
+    const own = people.get(r.number) ?? { fiveHours: empty(), week: empty() };
+    people.set(r.number, own);
+    add(week, r);
+    add(own.week, r);
+    if (r.recent) {
+      add(fiveHours, r);
+      add(own.fiveHours, r);
+    }
+  }
+  return {
+    limits: { fiveHours: config.USAGE_LIMIT_5H_TOKENS, week: config.USAGE_LIMIT_WEEK_TOKENS },
+    fiveHours,
+    week,
+    people: [...people]
+      .map(([number, own]) => ({ number, name: nameOf(number), fiveHours: own.fiveHours.total, week: own.week.total }))
+      .filter((p) => p.week > 0)
+      .sort((a, b) => b.week - a.week || b.fiveHours - a.fiveHours || a.name.localeCompare(b.name, "id")),
+  };
+}
 
 /** Dollars per person, most first. */
 function byPerson(rows: Spend[], nameOf: (number: string) => string): { number: string; name: string; dollars: number }[] {

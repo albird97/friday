@@ -50,7 +50,7 @@ function privacyPage(): string {
   const admin = escapeHtml(allContacts()[0]?.name ?? "pengelola");
   return page(
     `Kebijakan privasi ${bot}`,
-    `<p>Berlaku sejak 1 November 2026, terakhir diperbarui 5 November 2026. ${bot} adalah layanan pribadi yang dikelola ${admin} untuk keluarga dan teman.</p>
+    `<p>Berlaku sejak 1 November 2026, terakhir diperbarui 3 Desember 2026. ${bot} adalah layanan pribadi yang dikelola ${admin} untuk keluarga dan teman.</p>
 
 <h2>Data Google yang diakses</h2>
 <p>Hanya kalau kamu menghubungkan akun Google lewat /google dan menyetujui izinnya, ${bot} bisa mengakses data berikut saat kamu memintanya di chat pribadi:</p>
@@ -89,6 +89,11 @@ function privacyPage(): string {
 
 <h2>Penyimpanan dan keamanan</h2>
 <p>Token akses Google, Spotify, dan Shopee, serta API key Hevy, disimpan terenkripsi di server ${bot}, dan koneksi memakai HTTPS. API key Hevy tidak pernah dikirim ke Anthropic. Isi yang dibaca ${bot} tersimpan di riwayat chat di server yang sama, dan bisa ikut masuk ke cadangan harian.</p>
+<p>${bot} juga menyimpan ingatan per chat: hal yang kamu minta untuk diingat${
+      config.FRIDAY_AUTO_MEMORY
+        ? `, dan hal yang awet dari obrolan (misalnya kesukaan, nama keluarga, tanggal ulang tahun) yang dicatat otomatis saat sebuah obrolan selesai. ${bot} diarahkan untuk tidak mencatat kata sandi, PIN, nomor kartu atau rekening, maupun data Google, Spotify, Shopee, atau Hevy`
+        : ""
+    }. Ingatan hanya dipakai di chat tempat ia dicatat (chat pribadimu, atau grup itu). Minta ${bot} melupakannya kapan saja.</p>
 <p>${admin} mengelola server itu, jadi secara teknis punya jalur ke data tersebut. ${admin} tidak membaca data Google, Spotify, Shopee, atau Hevy pengguna, kecuali kamu memintanya, atau diperlukan untuk keamanan, perbaikan penyalahgunaan, atau kewajiban hukum.</p>
 <p>Supaya ${admin} bisa memantau apakah ${bot} berjalan baik, server mencatat kapan tiap pesan dijawab, di chat mana, untuk siapa, berapa lama, dan apakah berhasil, beserta perkiraan biayanya, tanpa isi pesannya. Catatan ini disimpan paling lama 180 hari dan hanya bisa dilihat ${admin} di dashboard pengelola.</p>
 

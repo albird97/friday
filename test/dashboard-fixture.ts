@@ -202,6 +202,21 @@ export function sampleSnapshot(opts: FixtureOptions = {}): Snapshot {
         ? { fresh: 0, cached: 0, output: 0, webSearches: 0, cacheSavings: 0, cacheShare: 0 }
         : { fresh: 6_420_000, cached: 48_900_000, output: 1_730_000, webSearches: Math.round(312 * (range / 30)), cacheSavings: total * 2.9, cacheShare: 0.884 },
     },
+    tokenWindows: empty
+      ? {
+          limits: { fiveHours: 0, week: 0 },
+          fiveHours: { total: 0, fresh: 0, cached: 0, output: 0, dollars: 0 },
+          week: { total: 0, fresh: 0, cached: 0, output: 0, dollars: 0 },
+          people: [],
+        }
+      : {
+          limits: { fiveHours: 2_000_000, week: 20_000_000 },
+          fiveHours: { total: 1_640_000, fresh: 210_000, cached: 1_380_000, output: 50_000, dollars: 1.42 },
+          week: { total: 14_900_000, fresh: 1_700_000, cached: 12_800_000, output: 400_000, dollars: 11.3 },
+          people: [...personRows]
+            .map((p, i) => ({ number: p.number, name: p.name, fiveHours: i === 0 ? 1_100_000 : 540_000 / (i + 1), week: 9_000_000 / (i + 1) }))
+            .sort((a, b) => b.week - a.week),
+        },
     activity: {
       total: totalMessages,
       failed: daily.reduce((a, d) => a + d.failed, 0),

@@ -174,6 +174,18 @@ export type Snapshot = {
     tokens: { fresh: number; cached: number; output: number; webSearches: number; cacheSavings: number; cacheShare: number };
   };
 
+  /**
+   * Tokens (input, cache and output together) in the last 5 hours and the last 7 days, all told and per person, against
+   * USAGE_LIMIT_5H_TOKENS / USAGE_LIMIT_WEEK_TOKENS (0 = no limit set).
+   */
+  tokenWindows: {
+    limits: { fiveHours: number; week: number };
+    fiveHours: TokenWindow;
+    week: TokenWindow;
+    /** Everyone who used any in the last 7 days, most first. */
+    people: { number: string; name: string; fiveHours: number; week: number }[];
+  };
+
   activity: {
     total: number;
     failed: number;
@@ -279,3 +291,5 @@ export type ViewContext = { csrf: string; range: RangeDays; flash?: Flash; asset
 
 export type LoginProblem = "wrong" | "blocked" | "expired" | "origin" | "unconfigured";
 export type LoginView = { problem?: LoginProblem; username?: string; retryAfterMs?: number; asset: AssetUrl };
+
+export type TokenWindow = { total: number; fresh: number; cached: number; output: number; dollars: number };

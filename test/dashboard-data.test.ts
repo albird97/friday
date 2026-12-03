@@ -189,6 +189,34 @@ describe("dashboard money", () => {
       cacheShare: 0.5,
     });
   });
+
+  it("counts tokens in the last 5 hours and the last 7 days, all told and per person", async () => {
+    seedSpending();
+    // Recorded before token_usage.at: only its day is known, so it counts toward the 7 days but not the 5 hours…
+    db.prepare("INSERT INTO token_usage (day, number, name, model, input, cache_read, cache_write, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "2026-11-05", DODI.number, DODI.name, "claude-opus-5-5", 0, 0, 0, 1_000,
+    );
+    // …and a day that is only partly inside the 7 days counts not at all.
+    db.prepare("INSERT INTO token_usage (day, number, name, model, input, cache_read, cache_write, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "2026-10-29", DODI.number, DODI.name, "claude-opus-5-5", 0, 0, 0, 7_000,
+    );
+    Object.assign(config, { USAGE_LIMIT_5H_TOKENS: 350_000, USAGE_LIMIT_WEEK_TOKENS: 0 });
+    try {
+      const { tokenWindows: t } = await view();
+      assert.deepEqual(t.limits, { fiveHours: 350_000, week: 0 });
+      // Since 05:00 today: Albert 08:00, Sarah 09:00, Dodi 09:30.
+      assert.deepEqual({ ...t.fiveHours, dollars: cents(t.fiveHours.dollars) }, { total: 175_000, fresh: 0, cached: 0, output: 175_000, dollars: 3.53 }); // with Albert's 3 web searches
+      // Since 10:00 on 29 October, so its noon counts too, but not 3 October's.
+      assert.deepEqual({ ...t.week, dollars: cents(t.week.dollars) }, { total: 2_476_000, fresh: 1_000_000, cached: 1_000_000, output: 476_000, dollars: 12.75 });
+      assert.deepEqual(t.people, [
+        { number: WIFE.number, name: "Sarah", fiveHours: 50_000, week: 2_050_000 },
+        { number: ADMIN.number, name: "Albert", fiveHours: 100_000, week: 400_000 },
+        { number: DODI.number, name: "Dodi", fiveHours: 25_000, week: 26_000 },
+      ]);
+    } finally {
+      Object.assign(config, { USAGE_LIMIT_5H_TOKENS: 0, USAGE_LIMIT_WEEK_TOKENS: 0 });
+    }
+  });
 });
 
 describe("dashboard messages", () => {

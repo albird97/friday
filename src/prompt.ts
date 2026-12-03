@@ -230,7 +230,7 @@ export function systemBlocks(system: string): string | BetaTextBlockParam[] {
   ];
 }
 
-export function buildSystemPrompt(chat: ChatContext, memories: Memory[], recap: string): string {
+export function buildSystemPrompt(chat: ChatContext, memories: Memory[], recap: string, summary?: string): string {
   // Only the admin, in their private chat, gets the contact list; everyone else names who they mean themselves.
   const contacts =
     !chat.isGroup && isAdmin(chat.sender.number)
@@ -288,7 +288,13 @@ kindly that questions about ${name}'s settings and privacy are best asked to ${a
       `# What you remember\n${memories.map((m) => `- #${m.id}${m.owner === "shared" ? " (shared)" : ""}: ${m.fact}`).join("\n")}`,
     );
   }
-  if (recap) {
+  if (summary) {
+    // Comes with the recap, in the chat's own part of the prompt (after CHAT_SECTION), so the shared cache is untouched.
+    sections.push(
+      `# Earlier in this chat\nWhat you know from earlier conversations here (a summary; trust what people say now if it differs):\n${summary}` +
+        (recap ? `\n\nThe last conversation's final messages:\n${recap}` : ""),
+    );
+  } else if (recap) {
     sections.push(`# Earlier in this chat\nThe last conversation here ended a while ago. Its final messages, for context:\n${recap}`);
   }
   return sections.join("\n\n");

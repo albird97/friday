@@ -5,7 +5,7 @@ import { config } from "./config.js";
 import { db } from "./db.js";
 import { clip as cutText } from "./format.js";
 import { decrypt, encrypt } from "./google.js";
-import { expireSession } from "./session.js";
+import { expireSession, deleteSession } from "./session.js";
 import { formatDateTime } from "./time.js";
 import type { ChatContext, Outbox } from "./types.js";
 
@@ -158,7 +158,7 @@ export async function finishConnect(
 /** Forgets every shop this person linked, and clears the chat history that may hold their shop's data. */
 export function disconnectShopee(number: string, chatId: string): boolean {
   const gone = db.prepare("DELETE FROM shopee_shops WHERE number = ?").run(number).changes > 0;
-  if (gone) db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(chatId);
+  if (gone) deleteSession(chatId);
   return gone;
 }
 

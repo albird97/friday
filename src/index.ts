@@ -1,3 +1,5 @@
+import { aiHealth, stopAi } from "./agent.js";
+import { claudeAgentProvider } from "./ai/claude-agent.js";
 import { handleIncoming, idle, runScheduledTask } from "./bot.js";
 import { config } from "./config.js";
 import { imageProvider, pruneImages } from "./images.js";
@@ -25,9 +27,21 @@ if (config.contacts.length === 0) {
 console.log(
   `Starting ${config.BOT_NAME} (${currentModel()}, effort ${config.FRIDAY_EFFORT}, timezone ${config.TIMEZONE}, images: ${imageProvider ?? "off"})`,
 );
+const ai = aiHealth();
+console.log(`Claude provider: ${ai.provider}${ai.fallback ? `, falling back to ${ai.fallback}` : ""}`);
+// Logged, not fatal: with a fallback Friday still answers, and the dashboard shows each failed turn.
+for (const problem of ai.problems) console.error(`Claude provider problem: ${problem}`);
+const pruneAgent = () => {
+  try {
+    claudeAgentProvider.prune();
+  } catch (err) {
+    console.warn("Couldn't prune old Claude Agent SDK conversations:", err instanceof Error ? err.message : err);
+  }
+};
 pruneImages();
 pruneMonitor();
-setInterval(() => pruneMonitor(), 24 * 3600_000).unref();
+pruneAgent();
+setInterval(() => (pruneMonitor(), pruneAgent()), 24 * 3600_000).unref();
 const outbox = await startWhatsApp((msg, out) => void handleIncoming(msg, out));
 startReminderLoop(outbox, undefined, (task) => runScheduledTask(task, outbox));
 // The web port also takes onehub's notices, so it runs for those even without public pages.
@@ -75,5 +89,8 @@ setInterval(() => void followNewestModel(), 24 * 3600_000).unref();
 // A restart (deploy, update) waits for replies in progress instead of cutting them off mid-answer. systemd allows 90 s.
 process.once("SIGTERM", () => {
   console.log("Stopping: finishing replies in progress…");
-  void Promise.race([idle(), new Promise((resolve) => setTimeout(resolve, 80_000))]).then(() => process.exit(0));
+  // Whatever is still running then is stopped, so no Claude Code process outlives Friday.
+  void Promise.race([idle(), new Promise((resolve) => setTimeout(resolve, 80_000))])
+    .then(() => stopAi())
+    .finally(() => process.exit(0));
 });

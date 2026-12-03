@@ -1,7 +1,7 @@
 import { config } from "./config.js";
 import { db } from "./db.js";
 import { decrypt, encrypt } from "./google.js";
-import { expireSession } from "./session.js";
+import { expireSession, deleteSession } from "./session.js";
 import type { ChatContext } from "./types.js";
 
 // Each contact links their own Hevy account (it needs Hevy Pro) with the personal API key from hevy.com/settings?developer.
@@ -145,7 +145,7 @@ export function disconnectHevy(number: string, chatId: string): boolean {
   catalogs.delete(number);
   const gone = db.prepare("DELETE FROM hevy_accounts WHERE number = ?").run(number).changes > 0;
   if (!gone) return false;
-  db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(chatId);
+  deleteSession(chatId);
   db.prepare("DELETE FROM hevy_privacy WHERE number = ?").run(number);
   return true;
 }
