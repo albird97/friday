@@ -6,7 +6,7 @@ import { allContacts, findContact } from "./contacts.js";
 import { db } from "./db.js";
 import { clip as cutText } from "./format.js";
 import { decrypt, encrypt } from "./google.js";
-import { expireSession } from "./session.js";
+import { expireSession, deleteSession } from "./session.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // Each contact links their own Spotify from their private chat, and Friday makes playlists in that account only. The
@@ -132,7 +132,7 @@ export function disconnectSpotify(number: string, chatId: string): boolean {
   const gone = db.prepare("DELETE FROM spotify_accounts WHERE number = ?").run(number).changes > 0;
   tokens.delete(number);
   db.prepare("DELETE FROM spotify_shares WHERE owner = ?").run(number);
-  if (gone) db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(chatId);
+  if (gone) deleteSession(chatId);
   return gone;
 }
 

@@ -55,6 +55,7 @@ export function statusReport(now = new Date()): string {
       `✅ Menyala ${duration(now.getTime() - startedAt.getTime())} (sejak ${formatDateTime(startedAt)})`,
       `Versi: ${version}`,
       `Model: ${currentModel()} (effort ${config.FRIDAY_EFFORT})`,
+      `Penyedia Claude: ${config.FRIDAY_AI_PROVIDER}${config.FRIDAY_AI_FALLBACK && config.FRIDAY_AI_FALLBACK !== config.FRIDAY_AI_PROVIDER ? ` (cadangan: ${config.FRIDAY_AI_FALLBACK})` : ""}`,
       `Memori: ${mb(process.memoryUsage().rss)} · database ${mb(dbSize())}`,
       `Pengingat aktif: ${reminders}`,
     ].join("\n"),

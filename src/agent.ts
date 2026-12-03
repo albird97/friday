@@ -6,6 +6,12 @@ import type {
   BetaToolUnion,
   BetaToolUseBlock,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
+import { claudeAgentProvider } from "./ai/claude-agent.js";
+import { AiError, aiErrorReply, redact } from "./ai/errors.js";
+import { KeyedLock, type AiProvider, type ProviderName } from "./ai/provider.js";
+import { carryOver } from "./ai/summary.js";
+import { logTool } from "./ai/toollog.js";
+import { removeAgentTranscript } from "./ai/transcripts.js";
 import { config } from "./config.js";
 import { chunk, SKIP, toWhatsApp } from "./format.js";
 import { memoriesFor, SHARED } from "./memory.js";
@@ -33,8 +39,13 @@ export type Conversation = {
   label: string;
   /** Whose token use this is, for /usage. */
   usageBy: Person;
-  /** System prompt for a fresh session; `previous` is the stale one it replaces, if any. */
-  system: (previous: Session | undefined) => string;
+  /**
+   * System prompt for a fresh session; `previous` is the stale one it replaces, if any, and `summary` what came before
+   * it (src/ai/summary.ts).
+   */
+  system: (previous: Session | undefined, summary?: string) => string;
+  /** Whose memories lasting facts from this conversation go into (src/ai/summary.ts); none for errands. */
+  memoryOwner?: string;
   tools: BetaToolUnion[];
   runTool: (name: string, input: unknown) => Promise<{ content: string; isError: boolean }>;
   /** Delivers Claude's visible reply. */
@@ -65,7 +76,7 @@ function echoable(content: BetaContentBlock[]): BetaContentBlockParam[] {
 async function runTurn(session: Session, conv: Conversation): Promise<boolean> {
   for (let step = 0; step < MAX_STEPS; step++) {
     await conv.typing();
-    client ??= new Anthropic({ maxRetries: 3 });
+    client ??= new Anthropic({ maxRetries: 3, timeout: config.FRIDAY_AI_TIMEOUT_SECONDS * 1000 });
     const response = await client.beta.messages
       .stream({
         model: currentModel(conv.key, personOf(conv.key, conv.usageBy.number)),
@@ -125,9 +136,7 @@ async function runTurn(session: Session, conv: Conversation): Promise<boolean> {
         const started = Date.now();
         const result = await conv.runTool(use.name, use.input);
         recordTool(use.name, !result.isError, Date.now() - started);
-        // Someone's Google, Spotify, Shopee and Hevy data (group workouts included) stays out of the server logs, as the privacy policy says.
-        const detail = /^(google|spotify|shopee|hevy|group_workout)_/.test(use.name) ? "" : `: ${result.content.slice(0, 200)}`;
-        console.log(`[${conv.label}] tool ${use.name}${result.isError ? " ERROR" : ""}${detail}`);
+        logTool(conv.label, use.name, result);
         return { type: "tool_result", tool_use_id: use.id, content: result.content, ...(result.isError && { is_error: true }) };
       }),
     );
@@ -138,7 +147,46 @@ async function runTurn(session: Session, conv: Conversation): Promise<boolean> {
   return true;
 }
 
+/** The original provider: Friday's own loop over the Messages API (runTurn above). */
+export const anthropicApiProvider: AiProvider = {
+  name: "anthropic-api",
+  runTurn,
+  check: () => (process.env.ANTHROPIC_API_KEY ? [] : ["ANTHROPIC_API_KEY is missing."]),
+};
+
+const providers: Record<ProviderName, AiProvider> = { "anthropic-api": anthropicApiProvider, "claude-agent-sdk": claudeAgentProvider };
+
+/** The provider that answers, and the one tried when it fails before doing anything (if configured and different). */
+export function aiProviders(): { primary: AiProvider; fallback?: AiProvider } {
+  const primary = providers[config.FRIDAY_AI_PROVIDER];
+  const fallback = config.FRIDAY_AI_FALLBACK && config.FRIDAY_AI_FALLBACK !== primary.name ? providers[config.FRIDAY_AI_FALLBACK] : undefined;
+  return { primary, ...(fallback && { fallback }) };
+}
+
+/** Startup and /status: which providers are set up, and what keeps them from working (without calling Claude). */
+export function aiHealth(): { provider: ProviderName; fallback?: ProviderName; problems: string[] } {
+  const { primary, fallback } = aiProviders();
+  const problems = [...primary.check().map((p) => `${primary.name}: ${p}`), ...(fallback?.check().map((p) => `${fallback.name} (fallback): ${p}`) ?? [])];
+  return { provider: primary.name, ...(fallback && { fallback: fallback.name }), problems };
+}
+
+/** Stops turns in progress (on shutdown, once the grace period for finishing them is over). */
+export async function stopAi(): Promise<void> {
+  await Promise.all(Object.values(providers).map((p) => p.shutdown?.()));
+}
+
+/**
+ * Whether a failed turn may go to the fallback provider. Only failures of the provider itself: not a timeout (the person
+ * already waited), a rate limit or quota (the same account behind both), or a request Claude rejected.
+ */
+function mayFallBack(err: unknown): boolean {
+  if (err instanceof AiError) return err.kind === "crash" || err.kind === "unavailable" || err.kind === "server" || err.kind === "auth";
+  if (err instanceof Anthropic.RateLimitError || err instanceof Anthropic.BadRequestError || err instanceof Anthropic.PermissionDeniedError) return false;
+  return true;
+}
+
 function errorReply(err: unknown): string {
+  if (err instanceof AiError) return aiErrorReply(err);
   if (err instanceof Anthropic.AuthenticationError) return "My Claude API key isn't working. (Admin: check ANTHROPIC_API_KEY in .env.)";
   if (err instanceof Anthropic.PermissionDeniedError) return "My Claude API key isn't allowed to do that. (Admin: check the key's permissions and model access.)";
   if (err instanceof Anthropic.RateLimitError) return "I'm getting too many requests right now. Try again in a minute.";
@@ -150,28 +198,72 @@ function errorReply(err: unknown): string {
   return "Sorry, something went wrong on my side. Please try again.";
 }
 
-/** Adds one user turn (`content`: text, images, documents) to a conversation and lets Claude answer it. */
-export async function converse(conv: Conversation, content: BetaContentBlockParam[]): Promise<void> {
+/** Runs one provider's turn. Only claude-agent-sdk keeps its own copy of the conversation, so any other turn ends it. */
+function turnWith(provider: AiProvider, session: Session, conv: Conversation): Promise<boolean> {
+  if (provider.name !== "claude-agent-sdk") delete session.agentSession;
+  return provider.runTurn(session, conv);
+}
+
+const turns = new KeyedLock();
+
+/**
+ * Adds one user turn (`content`: text, images, documents) to a conversation and lets Claude answer it. A conversation
+ * runs one turn at a time, whoever calls (bot.ts queues each chat too; this also covers errands and anything new).
+ */
+export function converse(conv: Conversation, content: BetaContentBlockParam[]): Promise<void> {
+  return turns.run(conv.key, () => converseNow(conv, content));
+}
+
+async function converseNow(conv: Conversation, content: BetaContentBlockParam[]): Promise<void> {
   const previous = loadSession(conv.key);
-  const session = previous && !isStale(previous) ? previous : { system: conv.system(previous), messages: [], tokens: 0, updatedAt: Date.now() };
+  let session: Session;
+  if (previous && !isStale(previous)) session = previous;
+  else {
+    // Starting over keeps each message cheap; the summary keeps what came before.
+    if (previous?.messages.length) await conv.typing();
+    const { summary } = previous?.messages.length ? await carryOver(previous, conv.usageBy, conv.label, conv.memoryOwner) : { summary: previous?.summary };
+    session = { system: conv.system(previous, summary), messages: [], tokens: 0, updatedAt: Date.now(), ...(summary && { summary }) };
+  }
   const checkpoint = session.messages.length;
+  const agentSession = session.agentSession;
+  const storedAgentSession = previous?.agentSession;
   session.messages.push({ role: "user", content });
 
+  // Whether this turn said or did anything yet: after that, a fallback could say or do it twice.
+  let acted = false;
+  const tracked: Conversation = {
+    ...conv,
+    say: (text) => ((acted = true), conv.say(text)),
+    runTool: (name, input) => ((acted = true), conv.runTool(name, input)),
+  };
+
+  const { primary, fallback } = aiProviders();
   const started = Date.now();
   let outcome: Outcome = "ok";
   let failure: unknown;
   try {
-    if (!(await runTurn(session, conv))) {
+    let answered: boolean;
+    try {
+      answered = await turnWith(primary, session, tracked);
+    } catch (err) {
+      if (!fallback || acted || !mayFallBack(err)) throw err;
+      console.warn(`[${conv.label}] ${primary.name} failed before answering (${redact(err instanceof Error ? err.message : String(err))}); trying ${fallback.name}.`);
+      session.messages.length = checkpoint + 1; // just the user's message again
+      answered = await turnWith(fallback, session, tracked);
+    }
+    if (!answered) {
       outcome = "refused";
       session.messages.length = checkpoint; // forget the refused exchange
-      if (session === previous) return; // nothing new to save
+      if (session === previous && session.agentSession === agentSession) return; // nothing new to save
     }
     session.updatedAt = Date.now();
     saveSession(conv.key, session);
+    // A new session (or the other provider) replaced Claude Code's copy: it goes now, as Friday's own did.
+    if (storedAgentSession && storedAgentSession !== session.agentSession) removeAgentTranscript(storedAgentSession);
   } catch (err) {
     outcome = "failed";
     failure = err;
-    console.error(`[${conv.label}] turn failed`, err);
+    console.error(`[${conv.label}] turn failed (${primary.name}${fallback ? `, fallback ${fallback.name}` : ""})`, err instanceof AiError ? `${err.kind}: ${err.message}` : err);
     // The stored session is untouched, so the next message picks up from before this one.
     await conv.problem(errorReply(err)).catch(() => {});
   } finally {
@@ -187,9 +279,11 @@ export async function respond(chat: ChatContext, content: BetaContentBlockParam[
       key: chat.chatId,
       label: chat.chatName,
       usageBy: chat.sender,
-      system: (previous) => {
+      // Like `remember`: a group's own memories, or the person's; strangers have none.
+      ...((chat.isGroup || chat.sender.isContact) && { memoryOwner: chat.isGroup ? chat.chatId : chat.sender.number }),
+      system: (previous, summary) => {
         const owners = [SHARED, chat.isGroup ? chat.chatId : chat.sender.number];
-        return buildSystemPrompt(chat, memoriesFor(owners), previous ? recapOf(previous.messages) : "");
+        return buildSystemPrompt(chat, memoriesFor(owners), previous ? recapOf(previous.messages) : "", summary);
       },
       tools: await toolsFor(chat),
       runTool: (name, input) => runTool(name, input, { chat, outbox }),

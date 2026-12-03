@@ -55,9 +55,9 @@ function checkAlerts(by: Person, day: string): void {
 
 export function recordUsage(by: Person, model: string, u: Usage, at = new Date()): void {
   db.prepare(
-    `INSERT INTO token_usage (day, number, name, model, input, cache_read, cache_write, cache_write_1h, output, web_searches)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(localDay(at), by.number, by.name, model, u.input, u.cacheRead, u.cacheWrite5m, u.cacheWrite1h, u.output, u.webSearches);
+    `INSERT INTO token_usage (day, at, number, name, model, input, cache_read, cache_write, cache_write_1h, output, web_searches)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(localDay(at), at.getTime(), by.number, by.name, model, u.input, u.cacheRead, u.cacheWrite5m, u.cacheWrite1h, u.output, u.webSearches);
   checkAlerts(by, localDay(at));
 }
 

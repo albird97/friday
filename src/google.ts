@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { config } from "./config.js";
 import { db } from "./db.js";
-import { expireSession } from "./session.js";
+import { expireSession, deleteSession } from "./session.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // Each contact links their own Google account from their private chat, so Friday acts on that person's calendar, mail
@@ -180,7 +180,7 @@ export async function disconnect(number: string, chatId: string): Promise<boolea
   tokens.delete(tokenKey(number, "main"));
   tokens.delete(tokenKey(number, "youtube"));
   if (!row && !youtube) return false;
-  db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(chatId);
+  deleteSession(chatId);
   for (const { refresh_token } of [row, youtube].filter((r) => r !== undefined)) {
     await fetch(REVOKE_URL, {
       method: "POST",
