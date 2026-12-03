@@ -296,6 +296,8 @@ for (const [table, column, type] of [
   ["sessions", "agent_session", "TEXT"],
   // A summary of the conversations before this one (src/ai/summary.ts), folded into each next one.
   ["sessions", "summary", "TEXT"],
+  // Compact summaries of tool calls made during this session (for carry-over summaries and cross-provider recaps).
+  ["sessions", "tool_notes", "TEXT"],
   // When it was used (epoch ms), for the dashboard's last-5-hours and last-7-days token use. 0 = recorded before this
   // column: those rows only count by day.
   ["token_usage", "at", "INTEGER NOT NULL DEFAULT 0"],

@@ -29,6 +29,18 @@ const Env = z.object({
   // claude-agent-sdk only. Each running turn is a Claude Code process of a few hundred MB, and Friday's service is
   // capped at MemoryMax=480M (scripts/linux-service.sh): more than one at a time needs a higher cap first.
   CLAUDE_AGENT_MAX_CONCURRENT: z.coerce.number().int().positive().default(1),
+  // Keep a finished Claude Code process warm for this many seconds so quick back-and-forth messages in the same chat
+  // skip the process cold-start. Evicted immediately when another chat needs the slot or the session resets. 0 = off.
+  CLAUDE_AGENT_IDLE_SECONDS: z.coerce.number().int().min(0).default(90),
+  // Defer large MCP tool lists behind Claude Code's tool search to cut per-chat cache writes ("auto" enables it when a
+  // chat has >= 25 Friday tools, "on" always, "off" never).
+  CLAUDE_AGENT_TOOL_SEARCH: z.enum(["auto", "on", "off"]).default("auto"),
+  // Optional per-turn cost guard (USD) for claude-agent-sdk so one runaway multi-step turn can't burn credit. 0 = off.
+  FRIDAY_MAX_TURN_USD: z.coerce.number().min(0).default(0),
+  // Tighter per-turn cost guard (USD) for scheduled tasks and non-contact guests in groups. 0 = use FRIDAY_MAX_TURN_USD.
+  FRIDAY_MAX_TASK_USD: z.coerce.number().min(0).default(0),
+  // Show a live progress note in WhatsApp when tools take longer than this many seconds before any reply text. 0 = off.
+  FRIDAY_PROGRESS_AFTER_SECONDS: z.coerce.number().int().min(0).default(12),
   // Where Claude Code keeps its settings and conversations; empty = DATA_DIR/claude-agent (the only writable place
   // under systemd). Never the server user's own ~/.claude, so no stored claude.ai sign-in can be picked up.
   CLAUDE_AGENT_DIR: z.string().default(""),

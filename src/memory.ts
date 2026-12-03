@@ -20,6 +20,15 @@ export function memoriesFor(owners: string[]): Memory[] {
     .all(...owners) as Memory[];
 }
 
+/** Updates an existing memory's text only if it belongs to one of `owners`. */
+export function updateMemory(id: number, owners: string[], fact: string): boolean {
+  const placeholders = owners.map(() => "?").join(",");
+  const result = db
+    .prepare(`UPDATE memories SET fact = ? WHERE id = ? AND owner IN (${placeholders})`)
+    .run(fact.trim(), id, ...owners);
+  return result.changes > 0;
+}
+
 /** Deletes a memory only if it belongs to one of `owners`. */
 export function forgetMemory(id: number, owners: string[]): boolean {
   const placeholders = owners.map(() => "?").join(",");

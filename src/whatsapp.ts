@@ -115,7 +115,24 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
 
   const outbox: Outbox = {
     async sendText(chatId, text, quote) {
-      await sock.sendMessage(chatId, { text }, quote ? { quoted: quote as WAMessage } : undefined);
+      await sock.sendMessage(chatId, { text, linkPreview: null }, quote ? { quoted: quote as WAMessage } : undefined);
+    },
+    async sendProgress(chatId, text, quote) {
+      const sent = await sock.sendMessage(chatId, { text, linkPreview: null }, quote ? { quoted: quote as WAMessage } : undefined).catch(() => undefined);
+      if (!sent?.key) return undefined;
+      return {
+        async update(next) {
+          await sock.sendMessage(chatId, { text: next, linkPreview: null, edit: sent.key }).catch(() => {});
+        },
+        async replace(finalText) {
+          try {
+            await sock.sendMessage(chatId, { text: finalText, linkPreview: null, edit: sent.key });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      };
     },
     async sendFile(chatId, file) {
       await sock.sendMessage(chatId, { document: file.data, mimetype: file.mimetype, fileName: file.fileName, caption: file.caption });

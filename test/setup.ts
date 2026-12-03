@@ -21,6 +21,8 @@ process.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:9"; // replaced below once th
 process.env.DAILY_MESSAGE_LIMIT = "3";
 // Learning memories when a conversation starts over is one more Claude call; the tests about it turn it on.
 process.env.FRIDAY_AUTO_MEMORY = "off";
+// Keep-alive child processes would hold the test runner open after a test finishes; warm-worker tests turn it on.
+process.env.CLAUDE_AGENT_IDLE_SECONDS = "0";
 process.env.SWITCH_USERS = `${WIFE.number},6286666666666`;
 process.env.IMAGE_PROVIDER = "cloudflare";
 process.env.GOOGLE_CLIENT_ID = "test-client";

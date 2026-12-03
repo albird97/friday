@@ -777,13 +777,14 @@ const level = (share: number, warnAt: number, badAt: number): Tone => (share >= 
 /** The server tile names whichever measure set its colour (Friday's memory, disk, the server's RAM, CPU load). */
 function serverCheck(s: Snapshot, f: Fmt): { tone: Tone; label: string; others: string } {
   const { memory: mem, host, storage } = s.system;
-  const memShare = mem.limit ? mem.rss / mem.limit : null;
+  const memUsed = mem.cgroupCurrent ?? mem.rss;
+  const memShare = mem.limit ? memUsed / mem.limit : null;
   const diskUsed = storage.disk ? 1 - storage.disk.free / Math.max(1, storage.disk.total) : null;
   const ramUsed = host.memTotal > 0 ? 1 - host.memFree / host.memTotal : null;
   // Load per CPU: 1 means every CPU is busy; replies slow down well before 3.
   const loadShare = host.load[0] / Math.max(1, host.cpus);
   const checks = [
-    { tone: memShare === null ? "good" : level(memShare, 0.8, 0.9), label: memShare === null ? `Memori ${f.bytes(mem.rss)}` : `Memori ${f.pct(memShare)}`, short: memShare === null ? `memori ${f.bytes(mem.rss)}` : `memori ${f.pct(memShare)}` },
+    { tone: memShare === null ? "good" : level(memShare, 0.8, 0.9), label: memShare === null ? `Memori ${f.bytes(memUsed)}` : `Memori ${f.pct(memShare)}`, short: memShare === null ? `memori ${f.bytes(memUsed)}` : `memori ${f.pct(memShare)}` },
     ...(diskUsed === null ? [] : [{ tone: level(diskUsed, 0.9, 0.95), label: `Disk ${f.pct(diskUsed)} terpakai`, short: `disk ${f.pct(diskUsed)}` }]),
     ...(ramUsed === null ? [] : [{ tone: level(ramUsed, 0.85, 0.95), label: `RAM server ${f.pct(ramUsed)}`, short: `RAM server ${f.pct(ramUsed)}` }]),
     {
@@ -1299,13 +1300,18 @@ const CONNECTION_WORDS: Record<string, [Tone, string]> = {
 function system(s: Snapshot, f: Fmt): Html {
   const sys = s.system;
   const mem = sys.memory;
+  const memUsed = mem.cgroupCurrent ?? mem.rss;
+  const memSub =
+    mem.limit
+      ? `${f.bytes(memUsed)} dari batas ${f.bytes(mem.limit)}${mem.cgroupPeak ? ` · puncak ${f.bytes(mem.cgroupPeak)}` : ""}`
+      : `heap ${f.bytes(mem.heapUsed)} dari ${f.bytes(mem.heapTotal)}`;
   const host = sys.host;
   const disk = sys.storage.disk;
   const b = sys.backups;
   const gauges = [
     mem.limit
-      ? gauge(`Memori ${s.botName}`, mem.rss, mem.limit, f.pct(mem.rss / mem.limit), `${f.bytes(mem.rss)} dari batas ${f.bytes(mem.limit)}`)
-      : gauge(`Memori ${s.botName}`, mem.heapUsed, mem.heapTotal || 1, f.bytes(mem.rss), `heap ${f.bytes(mem.heapUsed)} dari ${f.bytes(mem.heapTotal)}`),
+      ? gauge(`Memori ${s.botName}`, memUsed, mem.limit, f.pct(memUsed / mem.limit), memSub)
+      : gauge(`Memori ${s.botName}`, mem.heapUsed, mem.heapTotal || 1, f.bytes(memUsed), memSub),
     gauge("Memori server", host.memTotal - host.memFree, host.memTotal, f.pct(1 - host.memFree / Math.max(1, host.memTotal)), `${f.bytes(host.memTotal - host.memFree)} dari ${f.bytes(host.memTotal)}`, 0.85, 0.95),
     disk
       ? gauge("Disk", disk.total - disk.free, disk.total, f.pct(1 - disk.free / Math.max(1, disk.total)), `sisa ${f.bytes(disk.free)} dari ${f.bytes(disk.total)}`, 0.9, 0.95)
@@ -1362,6 +1368,23 @@ function system(s: Snapshot, f: Fmt): Html {
       ${fact("Versi", sys.version ? html`<code>${sys.version.hash}</code> · ${sys.version.date}` : "tidak diketahui")}
       ${fact("Menyala", f.span(sys.uptimeMs), `sejak ${f.when(sys.startedAt)}`)}
       ${fact("Node.js", sys.node)}
+      ${
+        sys.ai
+          ? fact(
+              "Penyedia Claude",
+              html`<code>${sys.ai.provider}</code>${sys.ai.fallback ? html` · cadangan <code>${sys.ai.fallback}</code>` : ""}`,
+              [
+                sys.ai.provider === "claude-agent-sdk"
+                  ? `aktif ${sys.ai.running} · antre ${sys.ai.queued} · warm ${sys.ai.warm}${sys.ai.warmHits ? ` (${f.int(sys.ai.warmHits)}× reuse)` : ""}`
+                  : "",
+                sys.ai.fallbacks ? `fallback ${f.int(sys.ai.fallbacks)}×${sys.ai.lastFallbackAt ? ` (terakhir ${f.ago(sys.ai.lastFallbackAt)})` : ""}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined,
+            )
+          : ""
+      }
+      ${sys.ai && (sys.ai.provider === "claude-agent-sdk" || sys.ai.agentBytes > 0) ? fact("Data Claude Code", f.bytes(sys.ai.agentBytes), "dibersihkan otomatis setiap hari") : ""}
       ${fact("Database", f.bytes(sys.storage.db))}
       ${fact("Gambar tersimpan", `${f.int(sys.storage.imagesCount)} file · ${f.bytes(sys.storage.images)}`, "dihapus otomatis setelah 30 hari")}
       ${fact("Backup terakhir", backupText, b.found ? `${b.count} backup · ${f.bytes(b.totalBytes)} · disimpan 14 hari` : b.dir)}

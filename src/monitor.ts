@@ -47,10 +47,23 @@ export type Outcome = "ok" | "refused" | "failed";
 export type TurnRecord = { at: number; chatId: string; chatName: string; number: string; name: string; ms: number; outcome: Outcome };
 
 let lastFailure: { at: number; message: string } | undefined;
+let fallbackCount = 0;
+let lastFallback: { at: number; reason: string } | undefined;
 
 /** The last Claude turn that failed (API error, timeout…), since Friday started. */
 export function lastTurnFailure(): { at: number; message: string } | undefined {
   return lastFailure && { ...lastFailure };
+}
+
+/** Records a turn that fell back from the primary AI provider to the fallback provider. */
+export function recordFallback(reason: string): void {
+  fallbackCount++;
+  lastFallback = { at: Date.now(), reason };
+}
+
+/** Fallback activity since Friday started (in memory). */
+export function aiFallbackStats(): { count: number; lastAt: number | null; lastReason: string | null } {
+  return { count: fallbackCount, lastAt: lastFallback?.at ?? null, lastReason: lastFallback?.reason ?? null };
 }
 
 /** Records one answered message. Never throws: a dashboard figure must not cost anyone their reply. */

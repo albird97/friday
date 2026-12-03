@@ -247,10 +247,30 @@ export type Snapshot = {
     uptimeMs: number;
     version: { hash: string; date: string } | null;
     node: string;
-    memory: { rss: number; heapUsed: number; heapTotal: number; limit: number | null };
+    memory: {
+      rss: number;
+      heapUsed: number;
+      heapTotal: number;
+      limit: number | null;
+      /** Whole-service cgroup memory (Node + Claude Code child processes); null outside Linux cgroup v2. */
+      cgroupCurrent?: number | null;
+      cgroupPeak?: number | null;
+    };
     host: { load: [number, number, number]; cpus: number; memFree: number; memTotal: number; uptimeMs: number };
     storage: { db: number; images: number; imagesCount: number; disk: { free: number; total: number } | null };
     backups: { dir: string; found: boolean; count: number; latestAt: number | null; latestBytes: number | null; totalBytes: number };
+    ai?: {
+      provider: string;
+      fallback: string | null;
+      running: number;
+      queued: number;
+      warm: number;
+      warmHits: number;
+      fallbacks: number;
+      lastFallbackAt: number | null;
+      agentBytes: number;
+      problems: string[];
+    };
   };
 
   /** Newest first, since Friday started (kept in memory). */

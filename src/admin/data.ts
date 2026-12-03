@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
+import { aiRuntimeStats } from "../agent.js";
 import { config, type Contact } from "../config.js";
+import { readCgroupMemory } from "../cgroup.js";
 import { allContacts, disabledNumbers, isAdmin } from "../contacts.js";
 import { db } from "../db.js";
 import { googleEnabled } from "../google.js";
@@ -82,6 +84,9 @@ export async function snapshot(opts: SnapshotOptions): Promise<Snapshot> {
 
   const disk = onDisk(now);
   const memory = process.memoryUsage();
+  const cgroup = readCgroupMemory();
+  const memoryUsed = cgroup.current ?? memory.rss;
+  const memoryCap = cgroup.limit ?? disk.memoryLimit;
   const whatsapp = whatsappStatus();
   const stopped = pauses.has(EVERYWHERE);
   const lastTurnAt = lastAnswerAt();
@@ -105,8 +110,8 @@ export async function snapshot(opts: SnapshotOptions): Promise<Snapshot> {
       lastTurnAt,
       todayDollars: today.dollars,
       owing,
-      rss: memory.rss,
-      memoryLimit: disk.memoryLimit,
+      rss: memoryUsed,
+      memoryLimit: memoryCap,
       disk: disk.storage.disk,
       backups: disk.backups,
       reminders,
@@ -179,10 +184,18 @@ export async function snapshot(opts: SnapshotOptions): Promise<Snapshot> {
       uptimeMs: Math.max(0, now - startedAt),
       version: VERSION,
       node: process.version,
-      memory: { rss: memory.rss, heapUsed: memory.heapUsed, heapTotal: memory.heapTotal, limit: disk.memoryLimit },
+      memory: {
+        rss: memory.rss,
+        heapUsed: memory.heapUsed,
+        heapTotal: memory.heapTotal,
+        limit: memoryCap,
+        cgroupCurrent: cgroup.current,
+        cgroupPeak: cgroup.peak,
+      },
       host: hostOf(),
       storage: disk.storage,
       backups: disk.backups,
+      ai: { ...aiRuntimeStats(), agentBytes: disk.agentBytes },
     },
 
     connection: connectionEvents(),
@@ -896,7 +909,7 @@ function hostOf(): Snapshot["system"]["host"] {
   return { load: [one, five, fifteen], cpus: CPUS, memFree: os.freemem(), memTotal: os.totalmem(), uptimeMs: os.uptime() * 1000 };
 }
 
-type DiskFacts = { storage: Snapshot["system"]["storage"]; backups: Snapshot["system"]["backups"]; memoryLimit: number | null };
+type DiskFacts = { storage: Snapshot["system"]["storage"]; backups: Snapshot["system"]["backups"]; memoryLimit: number | null; agentBytes: number };
 
 const DISK_FRESH_MS = MINUTE;
 let diskCache: { facts: DiskFacts; expiresAt: number } | undefined;
@@ -905,6 +918,20 @@ let diskCache: { facts: DiskFacts; expiresAt: number } | undefined;
 function onDisk(now: number): DiskFacts {
   if (!diskCache || now >= diskCache.expiresAt) diskCache = { facts: readDisk(), expiresAt: now + DISK_FRESH_MS };
   return diskCache.facts;
+}
+
+function dirSize(dir: string): number {
+  let total = 0;
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) total += dirSize(full);
+      else if (entry.isFile()) total += fs.statSync(full, { throwIfNoEntry: false })?.size ?? 0;
+    }
+  } catch {
+    // missing or unreadable
+  }
+  return total;
 }
 
 function readDisk(): DiskFacts {
@@ -917,7 +944,8 @@ function readDisk(): DiskFacts {
       disk: freeSpace(config.DATA_DIR),
     },
     backups: backupsIn(config.BACKUP_DIR),
-    memoryLimit: memoryLimit(),
+    memoryLimit: readCgroupMemory().limit,
+    agentBytes: dirSize(config.agentDir),
   };
 }
 
@@ -951,21 +979,6 @@ function freeSpace(dir: string): { free: number; total: number } | null {
   try {
     const s = fs.statfsSync(dir);
     return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
-  } catch {
-    return null;
-  }
-}
-
-/** The cap systemd puts on the service (cgroup v2 memory.max); null when there's none or no cgroup (macOS). */
-function memoryLimit(): number | null {
-  try {
-    const own = fs
-      .readFileSync("/proc/self/cgroup", "utf8")
-      .split("\n")
-      .find((line) => line.startsWith("0::"));
-    if (!own) return null;
-    const max = fs.readFileSync(path.join("/sys/fs/cgroup", own.slice(3), "memory.max"), "utf8").trim();
-    return /^\d+$/.test(max) ? Number(max) : null;
   } catch {
     return null;
   }

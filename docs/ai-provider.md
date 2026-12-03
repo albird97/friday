@@ -125,6 +125,11 @@ then `sudo /opt/friday/app/scripts/linux-service.sh update`. The database column
 | `FRIDAY_AI_FALLBACK` | empty | Tried when the provider fails before saying anything or running a tool, so nothing is sent or done twice. Only for crashes, Claude Code missing, server errors and an authentication failure of the provider itself; never for rate limits, quota or timeouts |
 | `FRIDAY_AI_TIMEOUT_SECONDS` | `600` | One turn's limit (for `anthropic-api`, each request's) |
 | `CLAUDE_AGENT_MAX_CONCURRENT` | `1` | Claude Code processes at once |
+| `CLAUDE_AGENT_IDLE_SECONDS` | `90` | Keeps a finished Claude Code process warm for quick follow-up turns in the same chat; evicted immediately when another chat needs the slot or the session resets (`0` = close after every turn) |
+| `CLAUDE_AGENT_TOOL_SEARCH` | `auto` | `auto` (enables Claude Code's deferred tool search when a chat has >= 25 Friday MCP tools), `on` or `off` |
+| `FRIDAY_MAX_TURN_USD` | `0` | Optional per-turn cost guard in USD (`claude-agent-sdk`); `0` = unlimited |
+| `FRIDAY_MAX_TASK_USD` | `0` | Tighter per-turn cost guard for scheduled tasks and non-contact group guests; `0` = uses `FRIDAY_MAX_TURN_USD` |
+| `FRIDAY_PROGRESS_AFTER_SECONDS` | `12` | Sends/updates a live progress note in WhatsApp when slow tool steps run longer than this before replying (`0` = off) |
 | `CLAUDE_AGENT_DIR` | `data/claude-agent` | Claude Code's settings and conversation copies |
 | `CLAUDE_AGENT_EXECUTABLE` | empty | A Claude Code executable instead of the one bundled with the SDK |
 | `FRIDAY_SUMMARY_MODEL` | `claude-haiku-5-5` | Writes the summary that carries into the next conversation; empty = only the last messages carry over |
@@ -143,9 +148,10 @@ then `sudo /opt/friday/app/scripts/linux-service.sh update`. The database column
 - Errors: a 401 tells the admin to check `ANTHROPIC_API_KEY`; billing, rate limits and overload have their own
   messages; Claude Code retries API errors itself (3 times); a crash before anything was said or done is retried once,
   then the fallback runs. A turn past `FRIDAY_AI_TIMEOUT_SECONDS` is stopped. Logs never show the API key.
-- On `systemctl stop`/`restart` Friday waits for running turns, then stops Claude Code. The unit gives it 20 seconds
-  (`TimeoutStopSec`); after that systemd stops every process of the service, Claude Code included, so none is left
-  running.
+- On `systemctl stop`/`restart` Friday waits for running turns (up to 80 s), then stops Claude Code. The unit gives it
+  90 seconds (`TimeoutStopSec=90`); after that systemd stops every process of the service, Claude Code included, so none
+  is left running. You can switch providers (and update the memory cap drop-in) with
+  `sudo /opt/friday/app/scripts/linux-service.sh ai-provider claude-agent-sdk anthropic-api`.
 
 ## Troubleshooting
 

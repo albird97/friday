@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
+import { stopAi } from "./agent.js";
 import { handleIncoming, runScheduledTask, type Media } from "./bot.js";
 import { config } from "./config.js";
 import { isTerminalChat, startReminderLoop } from "./reminders.js";
@@ -38,6 +39,8 @@ const outbox: Outbox = {
 
 const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -49,7 +52,7 @@ startReminderLoop(outbox, isTerminalChat, (task) => runScheduledTask(task, outbo
 console.log(`Chatting with ${config.BOT_NAME} as ${me.name}. Ctrl+C to quit. /help for commands, /attach <file> [message] to send a file.\n`);
 
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-rl.on("close", () => process.exit(0));
+rl.on("close", () => void stopAi().finally(() => process.exit(0)));
 for (;;) {
   let text = (await rl.question("\x1b[33myou:\x1b[0m ")).trim();
   if (!text) continue;

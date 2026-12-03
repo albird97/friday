@@ -68,8 +68,8 @@ WorkingDirectory=$APP
 ExecStart=$NODE_DIR/bin/node --max-old-space-size=192 --import tsx src/index.ts
 Restart=always
 RestartSec=10
-# A stuck shutdown otherwise holds Friday offline for the default 90 seconds.
-TimeoutStopSec=20
+# Matches src/index.ts's 80-second wait for running turns (including Claude Code) to finish cleanly before exit.
+TimeoutStopSec=90
 
 # Stay out of the way of the server's other apps. The JS heap cap sits well under MemoryHigh, so V8 collects garbage
 # (or crashes and restarts) before the kernel starts squeezing the process. Squeezed at MemoryHigh with no swap, the
@@ -321,6 +321,40 @@ EOF
     echo "Dashboard sign-in saved for $ADMIN_NAME. Friday restarted, so every browser that was signed in is signed out."
     echo "Open ${URL%/}/admin"
     ;;
+  ai-provider)
+    # Switches Claude provider between anthropic-api and claude-agent-sdk, adjusting systemd's memory drop-in cleanly.
+    PROVIDER="${2:?Usage: sudo $0 ai-provider <anthropic-api|claude-agent-sdk> [fallback]}"
+    FALLBACK="${3:-}"
+    DROPIN_DIR="/etc/systemd/system/$NAME.service.d"
+    DROPIN="$DROPIN_DIR/claude-agent.conf"
+    case "$PROVIDER" in
+      claude-agent-sdk)
+        AVAIL_MB="$(awk '/MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || echo 0)"
+        if [ "$AVAIL_MB" -gt 0 ] && [ "$AVAIL_MB" -lt 450 ]; then
+          echo "Warning: only ${AVAIL_MB} MB RAM available; claude-agent-sdk needs ~300 MB per turn." >&2
+        fi
+        mkdir -p "$DROPIN_DIR"
+        printf '[Service]\nMemoryHigh=800M\nMemoryMax=900M\n' > "$DROPIN"
+        set_env FRIDAY_AI_PROVIDER claude-agent-sdk
+        [ -n "$FALLBACK" ] && set_env FRIDAY_AI_FALLBACK "$FALLBACK"
+        systemctl daemon-reload
+        systemctl restart "$NAME"
+        echo "Switched to claude-agent-sdk (MemoryHigh=800M, MemoryMax=900M)."
+        ;;
+      anthropic-api)
+        rm -f "$DROPIN"
+        set_env FRIDAY_AI_PROVIDER anthropic-api
+        [ -n "$FALLBACK" ] && set_env FRIDAY_AI_FALLBACK "$FALLBACK"
+        systemctl daemon-reload
+        systemctl restart "$NAME"
+        echo "Switched to anthropic-api (default memory cap)."
+        ;;
+      *)
+        echo "Unknown provider '$PROVIDER'. Use anthropic-api or claude-agent-sdk." >&2
+        exit 1
+        ;;
+    esac
+    ;;
   logs)
     journalctl -u "$NAME" -n 50 -f -o cat
     ;;
@@ -335,7 +369,7 @@ EOF
     echo "Friday's service is removed. Its files are still in $HOME_DIR."
     ;;
   *)
-    echo "Usage: sudo $0 install|update|restart|logs|backup|web|google|spotify|shopee|admin|uninstall" >&2
+    echo "Usage: sudo $0 install|update|restart|logs|backup|web|google|spotify|shopee|admin|ai-provider|uninstall" >&2
     exit 1
     ;;
 esac

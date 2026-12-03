@@ -438,4 +438,80 @@ describe("claude-agent-sdk failures (scripted SDK)", () => {
     assert.equal(session.agentSession, undefined);
     assert.doesNotMatch(JSON.stringify(session.messages), /something refused/);
   });
+
+  it("reuses a warm Claude Code worker for consecutive turns in the same chat, and evicts on another chat or reset", async () => {
+    config.CLAUDE_AGENT_IDLE_SECONDS = 30;
+    try {
+      let spawns = 0;
+      agentDeps.query = (({ prompt, options }: { prompt: AsyncIterable<any>; options: any }) => {
+        const spawn = ++spawns;
+        return (async function* () {
+          let turn = 0;
+          for await (const msg of prompt) {
+            turn++;
+            if (turn === 1) yield init(sessionId(400 + spawn));
+            const body = JSON.stringify(msg.message.content);
+            yield says(`spawn#${spawn} turn#${turn}: ${body.includes("kedua") ? "lanjutan" : "awal"}`, `msg_${spawn}_${turn}`);
+            yield done({ usage: { output_tokens: 42 } });
+          }
+          void options;
+        })();
+      }) as unknown as QueryFn;
+
+      const beforeHits = claudeAgentProvider.warmHits;
+      await handleIncoming(dm(ADMIN, "pesan pertama"), outbox);
+      assert.equal(spawns, 1);
+      assert.equal(claudeAgentProvider.warm, 1);
+      // session.tokens should include final output_tokens (42) from result.usage, not just assistant start (5).
+      assert.equal(loadSession(chatOf(ADMIN))!.tokens, 10 + 42);
+
+      await handleIncoming(dm(ADMIN, "pesan kedua"), outbox);
+      assert.equal(spawns, 1, "reused the warm process without spawning a second one");
+      assert.equal(claudeAgentProvider.warmHits, beforeHits + 1);
+      assert.match(textsTo(ADMIN).at(-1)!, /spawn#1 turn#2: lanjutan/);
+
+      // A different chat evicts the warm worker and spawns its own.
+      await handleIncoming(dm(WIFE, "halo dari sarah"), outbox);
+      assert.equal(spawns, 2);
+
+      // /reset invalidates the warm worker immediately.
+      deleteSession(chatOf(WIFE));
+      assert.equal(claudeAgentProvider.warm, 0);
+    } finally {
+      claudeAgentProvider.invalidate();
+      config.CLAUDE_AGENT_IDLE_SECONDS = defaults.CLAUDE_AGENT_IDLE_SECONDS;
+    }
+  });
+
+  it("enforces maxBudgetUsd and replies cleanly on error_max_budget_usd", async () => {
+    config.FRIDAY_MAX_TURN_USD = 0.15;
+    try {
+      let seenBudget: number | undefined;
+      agentDeps.query = scripted(async function* (options) {
+        seenBudget = options.maxBudgetUsd;
+        yield init(sessionId(501));
+        yield done({ subtype: "error_max_budget_usd", is_error: true, errors: ["budget exceeded"] });
+      });
+      await handleIncoming(dm(ADMIN, "riset panjang"), outbox);
+      assert.equal(seenBudget, 0.15);
+      assert.match(textsTo(ADMIN).at(-1)!, /cost limit/);
+    } finally {
+      config.FRIDAY_MAX_TURN_USD = defaults.FRIDAY_MAX_TURN_USD;
+    }
+  });
+
+  it("prunes stale auxiliary Claude Code cache directories older than 24h", () => {
+    const staleFile = path.join(config.agentDir, "config", "debug", "old.log");
+    const freshFile = path.join(config.agentDir, "config", "debug", "fresh.log");
+    fs.mkdirSync(path.dirname(staleFile), { recursive: true });
+    fs.writeFileSync(staleFile, "old");
+    fs.writeFileSync(freshFile, "fresh");
+    const oldTime = new Date(Date.now() - 48 * 3_600_000);
+    fs.utimesSync(staleFile, oldTime, oldTime);
+
+    const removed = claudeAgentProvider.prune(Date.now());
+    assert.ok(removed >= 1);
+    assert.equal(fs.existsSync(staleFile), false);
+    assert.equal(fs.existsSync(freshFile), true);
+  });
 });

@@ -292,12 +292,24 @@ export function sampleSnapshot(opts: FixtureOptions = {}): Snapshot {
       uptimeMs: 2 * DAY + 5 * 3600_000 + 12 * 60_000,
       version: { hash: "c6f25cb", date: "05-11-2026" },
       node: "v22.23.4",
-      memory: { rss: opts.trouble ? 352 * 1024 ** 2 : 168 * 1024 ** 2, heapUsed: 71 * 1024 ** 2, heapTotal: 96 * 1024 ** 2, limit: 400 * 1024 ** 2 },
+      memory: { rss: opts.trouble ? 352 * 1024 ** 2 : 168 * 1024 ** 2, heapUsed: 71 * 1024 ** 2, heapTotal: 96 * 1024 ** 2, limit: 400 * 1024 ** 2, cgroupCurrent: opts.trouble ? 352 * 1024 ** 2 : 168 * 1024 ** 2, cgroupPeak: 404 * 1024 ** 2 },
       host: { load: [0.42, 0.37, 0.31], cpus: 2, memFree: 512 * 1024 ** 2, memTotal: 1946 * 1024 ** 2, uptimeMs: 41 * DAY },
       storage: { db: 18.4 * 1024 ** 2, images: 212 * 1024 ** 2, imagesCount: 386, disk: { free: 21.7 * 1024 ** 3, total: 58 * 1024 ** 3 } },
       backups: opts.trouble
         ? { dir: "/opt/friday/backups", found: true, count: 14, latestAt: now - 50 * 3600_000, latestBytes: 9.1 * 1024 ** 2, totalBytes: 121 * 1024 ** 2 }
         : { dir: "/opt/friday/backups", found: true, count: 14, latestAt: now - 11 * 3600_000 - 12 * 60_000, latestBytes: 9.4 * 1024 ** 2, totalBytes: 126 * 1024 ** 2 },
+      ai: {
+        provider: "claude-agent-sdk",
+        fallback: "anthropic-api",
+        running: 0,
+        queued: 0,
+        warm: 1,
+        warmHits: 12,
+        fallbacks: opts.trouble ? 2 : 0,
+        lastFallbackAt: opts.trouble ? now - 15 * 60_000 : null,
+        agentBytes: 14 * 1024 ** 2,
+        problems: [],
+      },
     },
     connection: opts.trouble
       ? [

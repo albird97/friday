@@ -16,11 +16,11 @@ import { config } from "./config.js";
 import { chunk, SKIP, toWhatsApp } from "./format.js";
 import { memoriesFor, SHARED } from "./memory.js";
 import { currentModel, personOf } from "./model.js";
-import { recordTool, recordTurn, type Outcome } from "./monitor.js";
+import { aiFallbackStats, recordFallback, recordTool, recordTurn, type Outcome } from "./monitor.js";
 import { buildSystemPrompt, systemBlocks } from "./prompt.js";
-import { isStale, loadSession, recapOf, saveSession, type Session } from "./session.js";
+import { isStale, loadSession, recapWithTools, saveSession, type Session } from "./session.js";
 import { runTool, toolsFor } from "./tools.js";
-import type { ChatContext, Outbox } from "./types.js";
+import type { ChatContext, Outbox, ProgressHandle } from "./types.js";
 import { recordUsage, type Person } from "./usage.js";
 
 let client: Anthropic | undefined; // created on first use, once the environment is fully configured
@@ -53,6 +53,10 @@ export type Conversation = {
   typing: () => Promise<void>;
   /** Tells someone about refusals and errors (for errands: the person who asked, not the other side). */
   problem: (text: string) => Promise<void>;
+  /** Optional per-turn cost guard in USD (claude-agent-sdk only; 0 or omitted = unlimited). */
+  maxBudgetUsd?: number;
+  /** Optional notification when a tool starts running (used for live progress indicators on slow turns). */
+  onToolStart?: (toolName: string) => void;
 };
 
 /**
@@ -133,10 +137,13 @@ async function runTurn(session: Session, conv: Conversation): Promise<boolean> {
             content: "Your output hit the length limit, so this input was cut off. Retry with shorter content.",
           };
         }
+        conv.onToolStart?.(use.name);
         const started = Date.now();
         const result = await conv.runTool(use.name, use.input);
         recordTool(use.name, !result.isError, Date.now() - started);
         logTool(conv.label, use.name, result);
+        const note = `${use.name}${result.isError ? " (error)" : ""}: ${result.content.replace(/\s+/g, " ").trim().slice(0, 180)}`;
+        session.toolNotes = [...(session.toolNotes ?? []), note].slice(-20);
         return { type: "tool_result", tool_use_id: use.id, content: result.content, ...(result.isError && { is_error: true }) };
       }),
     );
@@ -168,6 +175,23 @@ export function aiHealth(): { provider: ProviderName; fallback?: ProviderName; p
   const { primary, fallback } = aiProviders();
   const problems = [...primary.check().map((p) => `${primary.name}: ${p}`), ...(fallback?.check().map((p) => `${fallback.name} (fallback): ${p}`) ?? [])];
   return { provider: primary.name, ...(fallback && { fallback: fallback.name }), problems };
+}
+
+/** Live provider queue, warm-worker reuse, and fallback stats for /admin and /status. */
+export function aiRuntimeStats() {
+  const health = aiHealth();
+  const fb = aiFallbackStats();
+  return {
+    provider: health.provider,
+    fallback: health.fallback ?? null,
+    problems: health.problems,
+    running: claudeAgentProvider.running,
+    queued: claudeAgentProvider.queued,
+    warm: claudeAgentProvider.warm,
+    warmHits: claudeAgentProvider.warmHits,
+    fallbacks: fb.count,
+    lastFallbackAt: fb.lastAt,
+  };
 }
 
 /** Stops turns in progress (on shutdown, once the grace period for finishing them is over). */
@@ -247,7 +271,9 @@ async function converseNow(conv: Conversation, content: BetaContentBlockParam[])
       answered = await turnWith(primary, session, tracked);
     } catch (err) {
       if (!fallback || acted || !mayFallBack(err)) throw err;
-      console.warn(`[${conv.label}] ${primary.name} failed before answering (${redact(err instanceof Error ? err.message : String(err))}); trying ${fallback.name}.`);
+      const reason = redact(err instanceof Error ? err.message : String(err));
+      console.warn(`[${conv.label}] ${primary.name} failed before answering (${reason}); trying ${fallback.name}.`);
+      recordFallback(reason);
       session.messages.length = checkpoint + 1; // just the user's message again
       answered = await turnWith(fallback, session, tracked);
     }
@@ -272,27 +298,97 @@ async function converseNow(conv: Conversation, content: BetaContentBlockParam[])
   }
 }
 
+function progressLabel(toolName: string): string {
+  const n = toolName.toLowerCase();
+  if (n.includes("web_search") || n.includes("websearch") || n.includes("web_fetch") || n.includes("webfetch")) return "⏳ Sedang mencari informasi di web…";
+  if (n.startsWith("create_document") || n.startsWith("create_spreadsheet") || n.startsWith("create_presentation")) return "⏳ Sedang menyiapkan dokumen…";
+  if (n.includes("image")) return "⏳ Sedang memproses gambar…";
+  if (n.includes("market")) return "⏳ Sedang menganalisis data pasar…";
+  if (n.startsWith("onehub") || n.startsWith("panel")) return "⏳ Sedang mengecek data onehub…";
+  if (n.startsWith("google")) return "⏳ Sedang mengecek Google…";
+  if (n.startsWith("shopee")) return "⏳ Sedang mengecek data Shopee…";
+  if (n.startsWith("hevy") || n.includes("workout")) return "⏳ Sedang mengecek data latihan…";
+  if (n.startsWith("spotify")) return "⏳ Sedang mengecek Spotify…";
+  return "⏳ Sebentar ya, sedang memproses…";
+}
+
 /** Answers one incoming message in `chat`. `content` is the user's turn (text, images, documents). */
-export async function respond(chat: ChatContext, content: BetaContentBlockParam[], outbox: Outbox): Promise<void> {
-  await converse(
-    {
-      key: chat.chatId,
-      label: chat.chatName,
-      usageBy: chat.sender,
-      // Like `remember`: a group's own memories, or the person's; strangers have none.
-      ...((chat.isGroup || chat.sender.isContact) && { memoryOwner: chat.isGroup ? chat.chatId : chat.sender.number }),
-      system: (previous, summary) => {
-        const owners = [SHARED, chat.isGroup ? chat.chatId : chat.sender.number];
-        return buildSystemPrompt(chat, memoriesFor(owners), previous ? recapOf(previous.messages) : "", summary);
+export async function respond(chat: ChatContext, content: BetaContentBlockParam[], outbox: Outbox, opts?: { maxBudgetUsd?: number }): Promise<void> {
+  const maxBudgetUsd = opts?.maxBudgetUsd ?? (chat.isGroup && !chat.sender.isContact && config.FRIDAY_MAX_TASK_USD > 0 ? config.FRIDAY_MAX_TASK_USD : config.FRIDAY_MAX_TURN_USD);
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+  let progressPromise: Promise<ProgressHandle | undefined> | undefined;
+  let progressHandle: ProgressHandle | undefined;
+  let currentLabel = "⏳ Sebentar ya, sedang memproses…";
+  let delivered = false;
+
+  const clearProgressTimer = () => {
+    if (progressTimer) {
+      clearTimeout(progressTimer);
+      progressTimer = undefined;
+    }
+  };
+
+  const deliverText = async (text: string, isProblem: boolean) => {
+    clearProgressTimer();
+    if (progressPromise) {
+      progressHandle = await progressPromise.catch(() => undefined);
+      progressPromise = undefined;
+    }
+    const parts = isProblem ? [text] : chunk(text);
+    let startIndex = 0;
+    if (!delivered && progressHandle?.replace && parts.length > 0) {
+      const replace = progressHandle.replace;
+      progressHandle = undefined;
+      if (await replace(parts[0])) startIndex = 1;
+    }
+    delivered = true;
+    for (let i = startIndex; i < parts.length; i++) {
+      await outbox.sendText(chat.chatId, parts[i], chat.replyTo);
+    }
+  };
+
+  const onToolStart = (toolName: string) => {
+    if (delivered || !outbox.sendProgress || config.FRIDAY_PROGRESS_AFTER_SECONDS <= 0) return;
+    currentLabel = progressLabel(toolName);
+    if (progressHandle) {
+      void progressHandle.update(currentLabel).catch(() => {});
+      return;
+    }
+    if (progressTimer || progressPromise) return;
+    progressTimer = setTimeout(() => {
+      progressTimer = undefined;
+      if (delivered || !outbox.sendProgress) return;
+      progressPromise = outbox.sendProgress(chat.chatId, currentLabel, chat.replyTo).then((handle) => {
+        progressHandle = handle;
+        return handle;
+      });
+    }, config.FRIDAY_PROGRESS_AFTER_SECONDS * 1000);
+    progressTimer.unref();
+  };
+
+  try {
+    await converse(
+      {
+        key: chat.chatId,
+        label: chat.chatName,
+        usageBy: chat.sender,
+        // Like `remember`: a group's own memories, or the person's; strangers have none.
+        ...((chat.isGroup || chat.sender.isContact) && { memoryOwner: chat.isGroup ? chat.chatId : chat.sender.number }),
+        system: (previous, summary) => {
+          const owners = [SHARED, chat.isGroup ? chat.chatId : chat.sender.number];
+          return buildSystemPrompt(chat, memoriesFor(owners), previous ? recapWithTools(previous) : "", summary);
+        },
+        tools: await toolsFor(chat),
+        runTool: (name, input) => runTool(name, input, { chat, outbox }),
+        say: (text) => deliverText(text, false),
+        typing: () => outbox.typing(chat.chatId),
+        problem: (text) => deliverText(text, true),
+        onToolStart,
+        ...(maxBudgetUsd > 0 && { maxBudgetUsd }),
       },
-      tools: await toolsFor(chat),
-      runTool: (name, input) => runTool(name, input, { chat, outbox }),
-      say: async (text) => {
-        for (const part of chunk(text)) await outbox.sendText(chat.chatId, part, chat.replyTo);
-      },
-      typing: () => outbox.typing(chat.chatId),
-      problem: (text) => outbox.sendText(chat.chatId, text, chat.replyTo),
-    },
-    content,
-  );
+      content,
+    );
+  } finally {
+    clearProgressTimer();
+  }
 }

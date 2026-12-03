@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { aiRuntimeStats } from "./agent.js";
+import { readCgroupMemory } from "./cgroup.js";
 import { config } from "./config.js";
 import { db } from "./db.js";
 import { currentModel } from "./model.js";
@@ -49,14 +51,26 @@ export function statusReport(now = new Date()): string {
   const reminders = (db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE active = 1").get() as { n: number }).n;
   const pauses = activePauses(now.getTime());
   const styles = allStyles();
+  const cgroup = readCgroupMemory();
+  const ai = aiRuntimeStats();
+  const aiDetail = [
+    ai.fallback ? `cadangan: ${ai.fallback}` : "",
+    ai.provider === "claude-agent-sdk" ? `aktif ${ai.running}, antre ${ai.queued}, warm ${ai.warm}${ai.warmHits ? ` (${ai.warmHits}× reuse)` : ""}` : "",
+    ai.fallbacks ? `fallback ${ai.fallbacks}×` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const memLine = cgroup.current !== null
+    ? `Memori: ${mb(cgroup.current)}${cgroup.limit ? ` / ${mb(cgroup.limit)}` : ""}${cgroup.peak ? ` (puncak ${mb(cgroup.peak)}, Node ${mb(process.memoryUsage().rss)})` : ` (Node ${mb(process.memoryUsage().rss)})`} · database ${mb(dbSize())}`
+    : `Memori: ${mb(process.memoryUsage().rss)} · database ${mb(dbSize())}`;
   return [
     [
       "🩺 *Status Friday*",
       `✅ Menyala ${duration(now.getTime() - startedAt.getTime())} (sejak ${formatDateTime(startedAt)})`,
       `Versi: ${version}`,
       `Model: ${currentModel()} (effort ${config.FRIDAY_EFFORT})`,
-      `Penyedia Claude: ${config.FRIDAY_AI_PROVIDER}${config.FRIDAY_AI_FALLBACK && config.FRIDAY_AI_FALLBACK !== config.FRIDAY_AI_PROVIDER ? ` (cadangan: ${config.FRIDAY_AI_FALLBACK})` : ""}`,
-      `Memori: ${mb(process.memoryUsage().rss)} · database ${mb(dbSize())}`,
+      `Penyedia Claude: ${ai.provider}${aiDetail ? ` (${aiDetail})` : ""}`,
+      memLine,
       `Pengingat aktif: ${reminders}`,
     ].join("\n"),
     [

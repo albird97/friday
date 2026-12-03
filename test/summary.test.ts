@@ -193,4 +193,36 @@ describe("long-term memory", () => {
     assert.equal(claude.requests.length, 1, "no extra call: nothing to summarize or learn");
     assert.equal(facts().length, 60);
   });
+
+  it("updates and forgets outdated memories, suppresses near-duplicates, and carries tool actions into summaries", async () => {
+    const workId = addMemory(ADMIN.number, "Albert works at OldCorp in Jakarta.");
+    const hobbyId = addMemory(ADMIN.number, "Albert drinks soda every morning.");
+    saveSession(chatId, {
+      system: "old",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Sekarang aku pindah kerja ke NewCorp dan sudah berhenti minum soda." }] },
+        { role: "assistant", content: [{ type: "text", text: "Selamat atas kerja barunya!" }] },
+      ],
+      toolNotes: ["create_document: Sent CV-Albert.pdf (18 KB) to this chat."],
+      tokens: 100,
+      updatedAt: 0,
+    });
+    claude.replies.push(
+      {
+        content: [
+          text(
+            `SUMMARY:\n- Albert pindah ke NewCorp; CV-Albert.pdf sudah dibuat.\nNEW FACTS:\n- UPDATE #${workId}: Albert works at NewCorp in Jakarta.\n- FORGET #${hobbyId}\n- Albert works at NewCorp in Jakarta!`,
+          ),
+        ],
+        stop_reason: "end_turn",
+      },
+      { content: [text("Siap!")], stop_reason: "end_turn" },
+    );
+
+    await handleIncoming(dm("halo"), outbox);
+    const summaryPrompt = claude.requests[0].body.messages[0].content as string;
+    assert.match(summaryPrompt, /Tool actions in this conversation:\n- create_document: Sent CV-Albert\.pdf/);
+    assert.match(summaryPrompt, new RegExp(`Albert works at OldCorp in Jakarta\\. \\(#${workId}\\)`));
+    assert.deepEqual(facts(), ["Albert works at NewCorp in Jakarta."], "updated in place, forgotten old one, skipped near-duplicate");
+  });
 });

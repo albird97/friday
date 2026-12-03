@@ -1,5 +1,5 @@
 import type { BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
-import { removeAgentTranscript } from "./ai/transcripts.js";
+import { notifySessionInvalidated, removeAgentTranscript } from "./ai/transcripts.js";
 import { config } from "./config.js";
 import { db } from "./db.js";
 import { clip, wellFormed } from "./format.js";
@@ -22,15 +22,28 @@ export type Session = {
   agentSession?: string;
   /** A summary of the conversations before this one in the chat (already part of `system`), to fold into the next. */
   summary?: string;
+  /** Compact one-line notes of tool actions taken in this session, for recaps and rolling summaries. */
+  toolNotes?: string[];
 };
 
-type Row = { system: string; messages: string; tokens: number; updated_at: number; agent_session: string | null; summary: string | null };
+type Row = {
+  system: string;
+  messages: string;
+  tokens: number;
+  updated_at: number;
+  agent_session: string | null;
+  summary: string | null;
+  tool_notes: string | null;
+};
 
 export function loadSession(chatId: string): Session | undefined {
-  const row = db.prepare("SELECT system, messages, tokens, updated_at, agent_session, summary FROM sessions WHERE chat_id = ?").get(chatId) as Row | undefined;
+  const row = db
+    .prepare("SELECT system, messages, tokens, updated_at, agent_session, summary, tool_notes FROM sessions WHERE chat_id = ?")
+    .get(chatId) as Row | undefined;
   if (!row) return undefined;
   // Mends text cut mid-emoji, which would otherwise fail every turn in this chat until /reset.
   const messages = JSON.parse(row.messages, (_key, value) => (typeof value === "string" ? wellFormed(value) : value));
+  const toolNotes = row.tool_notes ? (JSON.parse(row.tool_notes) as string[]) : undefined;
   return {
     system: wellFormed(row.system),
     messages,
@@ -38,33 +51,46 @@ export function loadSession(chatId: string): Session | undefined {
     updatedAt: row.updated_at,
     ...(row.agent_session && { agentSession: row.agent_session }),
     ...(row.summary && { summary: row.summary }),
+    ...(toolNotes?.length && { toolNotes }),
   };
 }
 
 export function saveSession(chatId: string, s: Session): void {
   db.prepare(
-    `INSERT INTO sessions (chat_id, system, messages, tokens, updated_at, agent_session, summary) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO sessions (chat_id, system, messages, tokens, updated_at, agent_session, summary, tool_notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (chat_id) DO UPDATE SET system = excluded.system, messages = excluded.messages,
        tokens = excluded.tokens, updated_at = excluded.updated_at, agent_session = excluded.agent_session,
-       summary = excluded.summary`,
-  ).run(chatId, s.system, JSON.stringify(s.messages), s.tokens, s.updatedAt, s.agentSession ?? null, s.summary ?? null);
+       summary = excluded.summary, tool_notes = excluded.tool_notes`,
+  ).run(
+    chatId,
+    s.system,
+    JSON.stringify(s.messages),
+    s.tokens,
+    s.updatedAt,
+    s.agentSession ?? null,
+    s.summary ?? null,
+    s.toolNotes?.length ? JSON.stringify(s.toolNotes) : null,
+  );
 }
 
 /** Forgets a chat's conversation: Friday's own copy and, with claude-agent-sdk, Claude Code's. */
 export function deleteSession(chatId: string): void {
   const row = db.prepare("SELECT agent_session FROM sessions WHERE chat_id = ?").get(chatId) as { agent_session: string | null } | undefined;
   db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(chatId);
+  notifySessionInvalidated(chatId);
   if (row?.agent_session) removeAgentTranscript(row.agent_session);
 }
 
 /** Makes the next message start a new session (with a recap of this one), e.g. so a changed system prompt applies. */
 export function expireSession(chatId: string): void {
   db.prepare("UPDATE sessions SET updated_at = 0 WHERE chat_id = ?").run(chatId);
+  notifySessionInvalidated(chatId);
 }
 
 /** The same for every chat, after a model change: another model can't reuse the cache and replays history poorly. */
 export function expireChatSessions(): void {
   db.prepare("UPDATE sessions SET updated_at = 0 WHERE chat_id NOT LIKE 'errand:%'").run();
+  notifySessionInvalidated();
 }
 
 export function isStale(s: Session, now = Date.now()): boolean {
@@ -85,4 +111,12 @@ export function recapOf(messages: BetaMessageParam[], maxEntries = 12, maxChars 
     lines.push(m.role === "user" ? clipped : `${config.BOT_NAME}: ${clipped}`);
   }
   return lines.slice(-maxEntries).join("\n");
+}
+
+/** Recap of a session's visible messages plus a brief trail of its tool actions (when any). */
+export function recapWithTools(session: Session, maxEntries = 12, maxChars = 500): string {
+  const base = recapOf(session.messages, maxEntries, maxChars);
+  if (!session.toolNotes?.length) return base;
+  const tools = session.toolNotes.slice(-10).map((t) => `- ${t}`).join("\n");
+  return base ? `${base}\n\nRecent tool actions:\n${tools}` : `Recent tool actions:\n${tools}`;
 }

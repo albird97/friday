@@ -10,6 +10,7 @@ import sharp from "sharp";
 import { syncCatalog } from "./catalog.js";
 import { addContact, allContacts, contactByNumber, isAdmin, isDisabled, removeContact, takeDailyQuota } from "./contacts.js";
 import { db } from "./db.js";
+import { readDocx, readXlsx } from "./docs/read.js";
 import { clip } from "./format.js";
 import { imagesEnabled, saveImage } from "./images.js";
 import { chatModel, currentModel, FAMILIES, isFamily, latestModel, personOf, setChatModel, setModel } from "./model.js";
@@ -50,12 +51,16 @@ export type Incoming = {
   media?: Media;
   /** Private chats: always. Groups: the bot was mentioned, replied to, or called by name. */
   addressed: boolean;
+  /** True when triggered by a due scheduled task (tighter budget guard, if configured). */
+  isScheduledTask?: boolean;
 };
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const TEXT_FILE = /\.(txt|md|csv|tsv|json|xml|html?|log|ya?ml|ics|vcf)$/i;
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 const queues = new Map<string, Promise<void>>();
 
@@ -103,6 +108,7 @@ export async function runScheduledTask(task: Reminder, outbox: Outbox): Promise<
       chat: { chatId: task.chat_id, isGroup, chatName: task.chat_name ?? owner.name, sender: { ...owner, isContact: true } },
       text: `[Scheduled task #${task.id} that ${owner.name} set up, due now: ${task.text}]${last}`,
       addressed: true,
+      isScheduledTask: true,
     },
     watching,
   );
@@ -160,7 +166,8 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   const content = await toContent(msg);
   if (!content) return;
   for (const notes of [errandNotes(chat), announcementNotes(chat), groupWorkoutNote(chat), groupContextNote(chat)]) if (notes) content.unshift({ type: "text", text: notes });
-  await respond(chat, content, outbox);
+  const maxBudgetUsd = msg.isScheduledTask && config.FRIDAY_MAX_TASK_USD > 0 ? config.FRIDAY_MAX_TASK_USD : undefined;
+  await respond(chat, content, outbox, maxBudgetUsd ? { maxBudgetUsd } : undefined);
 }
 
 export const ADMIN_HELP = [
@@ -199,7 +206,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       await reply(
         [
           `*${config.BOT_NAME}* — just talk to me normally${chat.isGroup ? ` (mention me, reply to me, or start with "${config.BOT_NAME},")` : ""}.`,
-          `I can answer questions, search the web, set reminders, read photos and PDFs${transcriptionEnabled ? ", understand voice notes" : ""}, analyse stock, forex, gold and crypto charts, make PDF / Word / Excel / PowerPoint files${imagesEnabled ? ", and create or edit pictures" : ""}.`,
+          `I can answer questions, search the web, set reminders, read photos, PDFs, Word and Excel files${transcriptionEnabled ? ", understand voice notes" : ""}, analyse stock, forex, gold and crypto charts, make PDF / Word / Excel / PowerPoint files${imagesEnabled ? ", and create or edit pictures" : ""}.`,
           "",
           "/reset — start a fresh conversation (keeps memories and reminders)",
           "/id — show this chat's id and your number",
@@ -631,11 +638,19 @@ async function toContent(msg: Incoming): Promise<BetaContentBlockParam[] | undef
     } else if (media.mimetype === "application/pdf") {
       const data = await media.download();
       blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: data.toString("base64") }, title: media.fileName });
+    } else if (media.mimetype === XLSX_MIME || /\.xlsx$/i.test(media.fileName ?? "")) {
+      const extracted = await readXlsx(await media.download());
+      if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
+      else notes.push(`[They sent an Excel file${name} that couldn't be read (may be corrupted or password-protected). Ask them to send a CSV or PDF.]`);
+    } else if (media.mimetype === DOCX_MIME || /\.docx$/i.test(media.fileName ?? "")) {
+      const extracted = readDocx(await media.download());
+      if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
+      else notes.push(`[They sent a Word file${name} that couldn't be read (may be corrupted or password-protected). Ask them to send a PDF.]`);
     } else if (media.mimetype.startsWith("text/") || TEXT_FILE.test(media.fileName ?? "")) {
       const data = await media.download();
       blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: data.toString("utf8") }, title: media.fileName });
     } else {
-      notes.push(`[They sent a file${name} (${media.mimetype}) that you can't open. You can read PDFs, images and text files; suggest sending a PDF.]`);
+      notes.push(`[They sent a file${name} (${media.mimetype}) that you can't open. You can read PDFs, Word (.docx), Excel (.xlsx), images and text files; suggest sending one of those.]`);
     }
   }
 

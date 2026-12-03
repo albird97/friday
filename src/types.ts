@@ -22,9 +22,17 @@ export type OutgoingFile = {
   caption?: string;
 };
 
+export type ProgressHandle = {
+  update(text: string): Promise<void>;
+  /** Edits the progress bubble into the final reply (returns true if edited in place, false to fall back to sendText). */
+  replace?(text: string): Promise<boolean>;
+};
+
 /** Where replies go: WhatsApp in production, the terminal in `npm run chat`. */
 export interface Outbox {
   sendText(chatId: string, text: string, quote?: unknown): Promise<void>;
+  /** Optional live progress message that can be updated while tools run and replaced by the reply (WhatsApp only). */
+  sendProgress?(chatId: string, text: string, quote?: unknown): Promise<ProgressHandle | undefined>;
   sendFile(chatId: string, file: OutgoingFile): Promise<void>;
   sendImage(chatId: string, image: { data: Buffer; mimetype: string; caption?: string }): Promise<void>;
   /** Shows "typing…" in the chat; best-effort. */
