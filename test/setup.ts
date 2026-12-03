@@ -52,12 +52,13 @@ export const claude = {
   },
 };
 
+let replyCount = 0;
 function sse(reply: ScriptedReply): string {
   const events: [string, unknown][] = [];
   const usage = { input_tokens: 100, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   events.push([
     "message_start",
-    { type: "message_start", message: { id: "msg_test", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage } },
+    { type: "message_start", message: { id: `msg_test_${++replyCount}`, type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage } },
   ]);
   reply.content.forEach((block, index) => {
     if (block.type === "text") {

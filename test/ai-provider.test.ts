@@ -56,6 +56,7 @@ function reset() {
   });
   db.prepare("DELETE FROM sessions").run();
   db.prepare("DELETE FROM usage").run(); // the daily message limit in setup.ts is 3
+  db.prepare("DELETE FROM token_usage").run();
 }
 beforeEach(reset);
 afterEach(() => Object.assign(config, { FRIDAY_AI_PROVIDER: defaults.FRIDAY_AI_PROVIDER, FRIDAY_AI_FALLBACK: "" }));
@@ -107,6 +108,9 @@ describe("claude-agent-sdk with the real Claude Code", () => {
     const row = db.prepare("SELECT chat_id, created_by, due_at FROM reminders WHERE text = 'Bayar listrik'").get() as { chat_id: string; created_by: string; due_at: number };
     assert.deepEqual({ ...row, due_at: undefined }, { chat_id: chatOf(ADMIN), created_by: ADMIN.number, due_at: undefined });
     assert.match(allText(claude.requests[1].body), /Created reminder/, "the tool's result went back to Claude");
+    // Both requests billed in full: the output counts arrive only at the end of each reply (20 each in the fake API).
+    const spent = db.prepare("SELECT SUM(input) AS input, SUM(output) AS output FROM token_usage WHERE number = ?").get(ADMIN.number) as object;
+    assert.deepEqual({ ...spent }, { input: 200, output: 40 });
 
     sent = [];
     await fireDueReminders(outbox, new Date(row.due_at));

@@ -234,17 +234,24 @@ export function createClaudeAgentProvider(deps: { query?: QueryFn } = agentDeps)
       active.delete(abort);
       if (!abort.signal.aborted) abort.abort(); // ends the process if it is still there
       // Spent even if the turn failed. Claude Code's own side calls (e.g. inside WebSearch) aren't itemised here.
-      for (const { model, usage: u } of requests.values()) {
+      // Each request's usage comes as its reply starts: input and cache are final, output only counts the first
+      // tokens (2 of 63 on the first live turn, 3 Dec 2026). The result has the turn's final output and web searches
+      // (main loop only: our one model), so with a result those go on its last request. Without one (a crash, a
+      // timeout, or a result without usage) the started counts are all there is.
+      const turn = result?.usage as Partial<BetaUsage> | undefined;
+      const sent = [...requests.values()];
+      sent.forEach(({ model, usage: u }, i) => {
         const written1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+        const last = i === sent.length - 1;
         recordUsage(conv.usageBy, model, {
           input: u.input_tokens,
           cacheRead: u.cache_read_input_tokens ?? 0,
           cacheWrite5m: (u.cache_creation_input_tokens ?? 0) - written1h,
           cacheWrite1h: written1h,
-          output: u.output_tokens,
-          webSearches: u.server_tool_use?.web_search_requests ?? 0,
+          output: turn?.output_tokens !== undefined ? (last ? turn.output_tokens : 0) : u.output_tokens,
+          webSearches: turn?.output_tokens !== undefined ? (last ? (turn.server_tool_use?.web_search_requests ?? 0) : 0) : (u.server_tool_use?.web_search_requests ?? 0),
         });
-      }
+      });
     }
 
     if (!result) throw new AiError(failure ?? "crash", "Claude Code stopped without finishing the turn.");
