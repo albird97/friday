@@ -170,9 +170,11 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   const groupContext = groupContextNote(chat);
   for (const notes of [confirmationNotes(chat), errands, announcementNotes(chat), groupWorkoutNote(chat), groupContext]) if (notes) content.unshift({ type: "text", text: notes });
   // What the person typed, and whether others' words are in the turn from the start: a file or a quoted message (anyone
-  // may have written it), an errand's other side, or group members who didn't call Friday. A scheduled task's text
-  // was written earlier, not typed now.
-  const turn = newTurn(msg.isScheduledTask ? "" : msg.text, Boolean(msg.media || msg.quoted || errands || groupContext));
+  // may have written it), an errand's other side, or group members who didn't call Friday. A voice note is the person
+  // speaking, so it doesn't count as others' words, but it isn't typed text either. A scheduled task's text was written
+  // earlier, not typed now.
+  const othersWords = Boolean((msg.media && msg.media.kind !== "audio") || msg.quoted || errands || groupContext);
+  const turn = newTurn(msg.isScheduledTask ? "" : msg.text, othersWords);
   const maxBudgetUsd = msg.isScheduledTask && config.FRIDAY_MAX_TASK_USD > 0 ? config.FRIDAY_MAX_TASK_USD : undefined;
   await respond(chat, content, outbox, { ...(maxBudgetUsd && { maxBudgetUsd }), turn });
 }

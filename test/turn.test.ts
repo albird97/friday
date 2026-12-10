@@ -128,6 +128,14 @@ describe("the turn each message starts", () => {
     ]);
   });
 
+  it("treats a voice note as the person speaking: not outside text, and nothing typed", async () => {
+    // No transcription in tests, so the note itself becomes a line for Claude; the turn is what matters here.
+    const voice: Media = { kind: "audio", mimetype: "audio/ogg", size: 20, download: async () => Buffer.from("x") };
+    peekThenAnswer();
+    await handleIncoming(dm(ADMIN, "", { media: voice }), outbox);
+    assert.deepEqual(seen, [{ personText: "", readOutside: false }]);
+  });
+
   it("counts group members' messages that didn't call Friday as outside text", async () => {
     const group = "120363000000000088@g.us";
     const say = (from: { name: string; number: string }, t: string, addressed: boolean): Incoming => ({
