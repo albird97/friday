@@ -23,7 +23,7 @@ function statusLine(a: Analysis): string {
     case "READY_SHORT":
       return `Status: READY ${direction.toUpperCase()}. All indicators just turned ${a.signal > 0 ? "up" : "down"}, and on this instrument this setup beat random entries by more than chance. Plans only get here because their past figures are high, so expect less than they show, and the edge may not last.`;
     case "AVOID":
-      return "Status: AVOID. All indicators just turned down. Retail traders can't short Indonesian stocks, so the only plan is what would have to change before going long.";
+      return `Status: AVOID. All indicators ${a.signal < 0 ? "just turned" : "still point"} down. Retail traders can't short Indonesian stocks, so there's no plan, not even a long scenario against the fall: it reads AVOID until the indicators stop agreeing on down.`;
     default:
       if (!a.signal) return "Status: WAIT. There's no fresh signal: the indicators disagree, or the move is already under way. The scenarios say what has to happen first.";
       return a.edgePossible
@@ -36,7 +36,9 @@ function oddsLine(target: number, odds: Odds, random: Odds): string {
   const figures = (o: Odds) => `reached ${percent(o.reached)}, ended in profit ${percent(o.probability)}`;
   const measured = odds.trades ? `${odds.trades} past cases, ${figures(odds)} (profit range ${percent(odds.low)}-${percent(odds.high)}), average ${inR(odds.average)}` : "no past cases";
   const baseline = random.trades ? `random entries ${figures(random)}, average ${inR(random.average)}` : "no random-entry figures";
-  return `  TP${target}: ${measured}; ${baseline}`;
+  // The chart can't fit both, so with too few cases it shows the random-entry figures; Claude has to know which it shows.
+  const shown = odds.trades < MIN_TRADES && random.trades ? ". Too few past cases, so the chart shows the random-entry figures for this target, marked ~" : "";
+  return `  TP${target}: ${measured}; ${baseline}${shown}`;
 }
 
 function edgeLine(a: Analysis, plan: Plan): string {
@@ -83,7 +85,7 @@ export function reportOf(a: Analysis): string {
     : "Range: not enough history.";
   return [
     `MARKET ANALYSIS of ${series.name} (${series.symbol}), ${series.kind}, ${series.currency || "no currency given"}, ${tf.label} candles. Computed from real market data: use these numbers exactly.`,
-    `Data: ${series.source}, ${s.candles.length} closed candles, the last opening ${stamp(candle.time)}. Latest price ${series.price} at ${stamp(series.priceTime)}.`,
+    `Data: ${series.source}, ${s.candles.length} closed candles, the last opening ${stamp(candle.time)}. Latest price ${roundPrice(series.price, series)} at ${stamp(series.priceTime)}.`,
     "",
     `Trend: ${trend.direction}, ${trend.strength} (EMA20 ${amount(s.ema20[last])}, EMA50 ${amount(s.ema50[last])}, EMA200 ${amount(s.ema200[last])}; ADX ${decimal(s.adx[last])}, +DI ${decimal(s.plusDi[last])}, -DI ${decimal(s.minusDi[last])}; ${trend.structure}).` +
       (a.higher ? ` ${a.higher.tf.label} trend: ${a.higher.trend.direction}, ${a.higher.trend.strength}.` : ""),
@@ -93,14 +95,14 @@ export function reportOf(a: Analysis): string {
     bandLine,
     "",
     statusLine(a),
-    `Past cases replay these exact rules: stop and targets fixed in advance from the entry, a scenario filled at its entry as soon as price trades there or at the open if it gaps past, a live plan filled at the next open, ${a.costPercent}% round-trip costs deducted, and a candle touching the stop together with the entry or a target counted as a loss. "Reached" means the target came before the stop; "ended in profit" also counts trades that left at the time limit with a gain. Averages are in multiples of the risk shown.`,
+    `Past cases replay these exact rules: stop and targets fixed in advance from the entry, a scenario filled at its entry as soon as price trades there or at the open if it gaps past, a live plan filled at the next open, ${a.costs} deducted, and a candle touching the stop together with the entry or a target counted as a loss. "Reached" means the target came before the stop; "ended in profit" also counts trades that left at the time limit with a gain. Averages are in multiples of the risk shown.`,
     "",
-    ...a.plans.flatMap((plan, i) => planLines(a, plan, i)),
+    ...(a.plans.length ? a.plans.flatMap((plan, i) => planLines(a, plan, i)) : ["No plan is given: the status and warnings say why. Don't make one up."]),
     "",
     `Last closed candles: ${s.candles.slice(-5).map((c) => `${stamp(c.time)} O ${roundPrice(c.open, series)} H ${roundPrice(c.high, series)} L ${roundPrice(c.low, series)} C ${roundPrice(c.close, series)}${hasVolume ? ` V ${compact(c.volume)}` : ""}`).join(" | ")}`,
     ...(a.warnings.length ? ["", `Warnings: ${a.warnings.join(" ")}`] : []),
     "",
-    "How to answer: the chart is already in the chat, with these levels drawn on it, so don't describe the picture. In their language and WhatsApp style give the status and why, the trend and key levels, the range, then the plan: entry, stop, targets, and when it's cancelled. Per target show the chance it's reached and the chance of ending in profit with its range, the number of past cases and the average result, next to the random-entry figures. Never present the profit figure as the chance of reaching a target. Say plainly when there's no measured edge. Those chances are how often this setup paid in the past, not a forecast. Never invent a level or a chance, and never say a trade will win. End with one line: this isn't investment advice and you aren't a licensed adviser.",
+    "How to answer: the chart is already in the chat, with these levels drawn on it, so don't describe the picture. In their language and WhatsApp style give the status and why, the trend and key levels, the range, then the plan: entry, stop, targets, and when it's cancelled. Per target show the chance it's reached and the chance of ending in profit with its range, the number of past cases and the average result, next to the random-entry figures; where a target has too few past cases the chart shows the random-entry figures instead, so give those as its chance, as the chart does, and say this setup's own record is too short to judge. Never present the profit figure as the chance of reaching a target. Say plainly when there's no measured edge. Those chances are how often this setup paid in the past, not a forecast. Never invent a level or a chance, and never say a trade will win. End with one line: this isn't investment advice and you aren't a licensed adviser.",
     "Follow-up questions: answer from these numbers while they're current. A scenario's entry only holds until the next candle closes, so call market_analysis again then, or for another timeframe or symbol. A position size is the amount they choose to risk divided by the risk per unit; how much to risk is their decision, so ask rather than suggest one.",
   ].join("\n");
 }

@@ -4,6 +4,7 @@ import { beforeEach, describe, it } from "node:test";
 import sharp from "sharp";
 import { handleIncoming, type Incoming } from "../src/bot.js";
 import {
+  allBearish,
   analyze,
   backtest,
   breakoutEntry,
@@ -20,6 +21,7 @@ import {
   stopFor,
   study,
   trendAt,
+  unlessFalling,
   type Analysis,
 } from "../src/market/analysis.js";
 import { higherTimeframe, loadSeries, parseTimeframe, resample, yahooCandles, type Series } from "../src/market/candles.js";
@@ -41,8 +43,8 @@ const utc = (now: number, tradingDays = 7) => ({ timeZone: "UTC", utcOffset: 0, 
 const candle = (time: number, close: number, over: Partial<Candle> = {}): Candle => ({ time, open: close, high: close + 1, low: close - 1, close, volume: 1000, ...over });
 const days = (count: number, start = OLD) => Array.from({ length: count }, (_, i) => candle(start + i * DAY, 100 + i));
 
-/** A repeatable random walk with no drift, so no rule should find an edge in it. */
-function walk(length: number, seed = 7, start = 1000): Candle[] {
+/** A repeatable random walk, with no drift unless asked, so no rule should find an edge in it. */
+function walk(length: number, seed = 7, start = 1000, drift = 0, swing = 0.04): Candle[] {
   let state = seed;
   const random = () => {
     state = (state + 0x6d2b79f5) | 0;
@@ -53,7 +55,7 @@ function walk(length: number, seed = 7, start = 1000): Candle[] {
   let close = start;
   return Array.from({ length }, (_, i) => {
     const open = close;
-    close = open * (1 + (random() - 0.5) * 0.04);
+    close = open * (1 + (random() - 0.5) * swing + drift);
     return { time: OLD + i * DAY, open, high: Math.max(open, close) * (1 + random() * 0.01), low: Math.min(open, close) * (1 - random() * 0.01), close, volume: 1000 + random() * 1000 };
   });
 }
@@ -733,17 +735,23 @@ describe("reading the chart", () => {
     assert.equal(trendAt(falling, 259).direction, "down");
   });
 
-  it("rounds to IDX price steps, and leaves other markets their decimals", () => {
+  it("rounds to IDX price steps, US shares to cents, and leaves other markets their decimals", () => {
     const idx = seriesOf(days(1), "BBCA.JK");
     const us = seriesOf(days(1));
+    const fund = seriesOf(days(1), "SPY", "ETF");
+    const fx = seriesOf(days(1), "EURUSD=X", "forex");
+    const coin = seriesOf(days(1), "SHIBUSDT", "crypto");
     assert.equal(roundPrice(123.4, idx), 123);
     assert.equal(roundPrice(333, idx), 334);
     assert.equal(roundPrice(1233, idx), 1235);
     assert.equal(roundPrice(4987, idx), 4990);
     assert.equal(roundPrice(5012, idx), 5000);
-    assert.equal(roundPrice(78055.8512, us), 78055.85);
-    assert.equal(roundPrice(1.1165749, us), 1.11657);
-    assert.equal(roundPrice(0.000004831234, us), 0.00000483123);
+    assert.equal(roundPrice(210.399, us), 210.4);
+    assert.equal(roundPrice(187.123, fund), 187.12);
+    assert.equal(roundPrice(0.123456, us), 0.1235, "below $1 US shares trade in hundredths of a cent");
+    assert.equal(roundPrice(78055.8512, fx), 78055.85);
+    assert.equal(roundPrice(1.1165749, fx), 1.11657);
+    assert.equal(roundPrice(0.000004831234, coin), 0.00000483123);
   });
 });
 
@@ -780,8 +788,9 @@ describe("the plan", () => {
   });
 
   it("measures Indonesian stocks on the longs they can really take", () => {
-    const a = analysed(walk(1500, 3), "TEST.JK");
-    assert.equal(a.plans[0].odds[1].trades, backtest(a.s, breakoutEntry, 1, 0.45, 2).length);
+    const a = analysed(walk(1500, 7), "TEST.JK");
+    assert.equal(a.status, "WAIT");
+    assert.equal(a.plans[0].odds[1].trades, backtest(a.s, unlessFalling(breakoutEntry), 1, 0.45, 2).length);
   });
 
   it("gives Indonesian stocks no short plan", () => {
@@ -797,7 +806,52 @@ describe("the plan", () => {
     assert.ok(index > 0);
     assert.equal(analysed(long.slice(0, index + 1), "TEST.JK").status, "AVOID");
     assert.equal(analysed(long.slice(0, index + 1)).status, "WAIT");
-    assert.equal(analysed(long.slice(0, index + 2), "TEST.JK").status, "WAIT", "the signal is one candle old");
+  });
+
+  describe("while an Indonesian stock keeps falling", () => {
+    // A climb, then a steady fall: every indicator points down for long stretches, not only where that started.
+    const up = walk(400, 3, 3000, 0.002, 0.02);
+    const down = walk(120, 5, up.at(-1)!.close, -0.006, 0.02).map((c, i) => ({ ...c, time: up.at(-1)!.time + (i + 1) * DAY }));
+    const fall = [...up, ...down];
+    const s = study(fall);
+    const falling = fall.map((_, i) => i).filter((i) => i >= 400 && allBearish(s, i));
+
+    it("reads avoid on every candle the indicators agree on down, and offers no long", () => {
+      assert.ok(falling.length >= 10, `${falling.length} candles`);
+      assert.ok(falling.filter((i) => confluenceAt(s, i) < 0).length < falling.length / 2, "most of them aren't where it started");
+      for (const i of falling) {
+        const a = analysed(fall.slice(0, i + 1), "TEST.JK");
+        assert.equal(a.status, "AVOID", `candle ${i}`);
+        assert.deepEqual(a.plans, [], `candle ${i}`);
+      }
+    });
+
+    it("says so in the report and on the chart", () => {
+      const a = analysed(fall.slice(0, falling.at(-1)! + 1), "TEST.JK");
+      assert.match(reportOf(a), /Status: AVOID\. All indicators still point down/);
+      assert.match(reportOf(a), /No plan is given/);
+      assert.doesNotMatch(reportOf(a), /Scenario \d/);
+      const svg = svgOf(a);
+      assert.match(svg, /HINDARI/);
+      assert.match(svg, /Tidak ada rencana selama semua indikator turun/);
+      assert.doesNotMatch(svg, /NaN|Infinity|undefined/);
+    });
+
+    it("measures the long scenario only on candles where it would have been offered", () => {
+      const trades = backtest(s, unlessFalling(breakoutEntry), 1, 0.45, 2);
+      assert.ok(trades.length > 0);
+      assert.ok(trades.every((trade) => !allBearish(s, trade.index)));
+      const wide = study(walk(3000, 9));
+      const bought = wide.candles.map((_, i) => i).filter((i) => i > 210 && i < 2990 && allBearish(wide, i) && breakoutEntry(wide, i, 1));
+      assert.ok(bought.length > 0, "the plain rule does buy into falls");
+      for (const i of bought) assert.equal(unlessFalling(breakoutEntry)(wide, i, 1), undefined, `candle ${i}`);
+    });
+
+    it("still gives plans on the same fall where shorting is allowed", () => {
+      const a = analysed(fall.slice(0, falling.at(-1)! + 1));
+      assert.notEqual(a.status, "AVOID");
+      assert.ok(a.plans.length > 0);
+    });
   });
 
   describe("with a setup that really works", () => {
@@ -886,6 +940,105 @@ describe("the plan", () => {
     assert.match(svgOf(a), /sudah lewat level ini/);
   });
 
+  describe("when the last candle closes at its high", () => {
+    const tick = (price: number) => (price < 200 ? 1 : price < 500 ? 2 : price < 2000 ? 5 : price < 5000 ? 10 : 25);
+    const base = walk(600, 11).map((c) => ({ ...c, open: Math.round(c.open), high: Math.round(c.high), low: Math.round(c.low), close: Math.round(c.close) }));
+    const top = Math.ceil((Math.max(...base.map((c) => c.high)) * 1.05) / 25) * 25; // above every swing, on a price step
+    const closing = candle(base.at(-1)!.time + DAY, top, { open: base.at(-1)!.close, high: top, low: base.at(-1)!.close - 5, volume: 5000 });
+    const candles = [...base, closing];
+
+    it("triggers one price step above the high, not at the close", () => {
+      const a = analysed(candles, "TEST.JK");
+      const [long] = a.plans;
+      assert.equal(long.trigger, top + tick(top));
+      assert.equal(long.entry, long.trigger);
+      assert.equal(long.passed, false);
+      assert.doesNotMatch(reportOf(a), /already past this entry/);
+      assert.doesNotMatch(svgOf(a), /sudah lewat/);
+    });
+
+    it("rests the backtest's stop order at the same price", () => {
+      const next = candle(closing.time + DAY, top + 50, { open: top, high: top + 60, low: top - 10 });
+      const s = study([...candles, next, ...Array.from({ length: 40 }, (_, i) => candle(next.time + (i + 1) * DAY, top + 50))], analysed(candles, "TEST.JK").s.pricing);
+      assert.deepEqual(breakoutEntry(s, candles.length - 1, 1), { planned: top + tick(top), fill: top + tick(top) });
+    });
+
+    it("steps down from the low for a short the same way", () => {
+      const bottom = Math.floor((Math.min(...base.map((c) => c.low)) * 0.95) / 5) * 5;
+      const falling = [...base, candle(closing.time, bottom, { open: base.at(-1)!.close, high: base.at(-1)!.close + 5, low: bottom })];
+      const short = analysed(falling).plans.find((plan) => plan.side < 0)!;
+      assert.ok(short.trigger! < bottom);
+      assert.equal(short.passed, false);
+    });
+
+    it("counts a price that only reached the trigger as not yet past it", () => {
+      const a = analysed(candles, "TEST.JK");
+      const at = analyze({ ...seriesOf(candles, "TEST.JK"), price: a.plans[0].trigger! }, parseTimeframe("1d"), closing.time + DAY);
+      assert.equal(at.plans[0].passed, false);
+      const beyond = analyze({ ...seriesOf(candles, "TEST.JK"), price: a.plans[0].trigger! + tick(top) }, parseTimeframe("1d"), closing.time + DAY);
+      assert.equal(beyond.plans[0].passed, true);
+    });
+  });
+
+  describe("on cheap Indonesian stocks", () => {
+    // Between 98 and 158: one rupiah per price step throughout.
+    const cheap = walk(800, 1, 120, 0, 0.05).map((c) => ({ ...c, open: Math.round(c.open), high: Math.round(c.high), low: Math.round(c.low), close: Math.round(c.close) }));
+
+    it("charges a price step of spread on each side, on top of the fees", () => {
+      const a = analysed(cheap, "TEST.JK");
+      const pricing = a.s.pricing;
+      const paid = backtest(a.s, breakoutEntry, 1, 0.45, 2);
+      const unspread = study(cheap, { ...pricing, spread: () => 0 });
+      const free = backtest(unspread, breakoutEntry, 1, 0.45, 2);
+      assert.ok(paid.length > 5);
+      assert.deepEqual(paid.map((trade) => trade.index), free.map((trade) => trade.index));
+      paid.forEach((trade, i) => {
+        const { planned } = breakoutEntry(a.s, trade.index, 1)!;
+        const { risk } = levelsOf(a.s, trade.index, 1, planned)!;
+        assert.ok(Math.abs(free[i].result - trade.result - 2 / risk) < 1e-9, `trade at ${trade.index}`); // one rupiah each way below 200
+      });
+      assert.match(reportOf(a), /0\.45% round-trip costs plus one price step on each side for the spread/);
+    });
+
+    it("never prints a stop below 50, and says why there's no plan", () => {
+      const floor = Array.from({ length: 300 }, (_, i) => candle(OLD + i * DAY, 52 + (i % 4), { high: 53 + (i % 4), low: 50 + (i % 4 === 0 ? 0 : 1) }));
+      const a = analyze(seriesOf(floor, "TEST.JK"), parseTimeframe("1d"), floor.at(-1)!.time + DAY);
+      assert.deepEqual(a.plans, []);
+      assert.equal(a.belowFloor, true);
+      assert.match(a.warnings.join(), /below 50, the lowest price on IDX's regular board/);
+      assert.match(reportOf(a), /No plan is given/);
+      assert.match(svgOf(a), /di bawah 50/);
+      assert.doesNotMatch(svgOf(a), /NaN|Infinity|undefined/);
+      assert.equal(levelsOf(a.s, floor.length - 1, 1, 56), undefined, "the backtest can't take it either");
+      for (const seed of [1, 2, 3, 4, 5]) {
+        const penny = walk(500, seed, 60, 0, 0.06).map((c) => ({ ...c, open: Math.max(50, Math.round(c.open)), high: Math.max(50, Math.round(c.high)), low: Math.max(50, Math.round(c.low)), close: Math.max(50, Math.round(c.close)) }));
+        for (const plan of analysed(penny, "TEST.JK").plans) assert.ok(plan.stop >= 50, `seed ${seed}: stop ${plan.stop}`);
+      }
+    });
+  });
+
+  it("prices US shares in cents, and steps by a cent", () => {
+    const cents = (price: number) => Math.abs(price * 100 - Math.round(price * 100)) < 1e-6;
+    for (const seed of [9, 10, 11]) {
+      const shares = walk(600, seed, 187).map((c) => ({ ...c, open: Math.round(c.open * 100) / 100, high: Math.round(c.high * 100) / 100, low: Math.round(c.low * 100) / 100, close: Math.round(c.close * 100) / 100 }));
+      const a = analysed(shares);
+      const prices = [...a.plans.flatMap((plan) => [plan.entry, plan.stop, ...plan.targets]), ...a.levels.supports.map((l) => l.price), ...a.levels.resistances.map((l) => l.price)];
+      if (a.band) prices.push(a.band.low80, a.band.high80, a.band.low90, a.band.high90);
+      for (const price of prices) assert.ok(cents(price), `seed ${seed}: ${price}`);
+    }
+    const quiet = walk(300).map((c, i) => candle(c.time, 20 + (i % 2) * 0.001, { high: 20.002, low: 19.999 }));
+    const { s } = analysed(quiet);
+    assert.equal(levelsOf(s, 299, 1, 20)!.stop, 19.99, "a forced stop is a cent away");
+  });
+
+  it("rounds the latest price like every other price", () => {
+    const shares = walk(300, 9, 187);
+    const report = reportOf(analyze({ ...seriesOf(shares), price: 210.39871234 }, parseTimeframe("1d"), shares.at(-1)!.time + DAY));
+    assert.match(report, /Latest price 210\.4 at/);
+    const idx = reportOf(analyze({ ...seriesOf(shares, "TEST.JK"), price: 1233.7 }, parseTimeframe("1d"), shares.at(-1)!.time + DAY));
+    assert.match(idx, /Latest price 1235 at/);
+  });
+
   it("isn't fooled into a fresh signal when volume starts appearing", () => {
     const rising = Array.from({ length: 450 }, (_, i) => {
       const close = 100 * 1.01 ** i;
@@ -904,8 +1057,12 @@ describe("the plan", () => {
 
   it("keeps a forced stop on the price step of the side it's on", () => {
     const flatAt = (price: number) => walk(300).map((c, i) => candle(c.time, price + (i % 2) * 0.05, { high: price + 0.1, low: price - 0.1 }));
-    assert.equal(analysed(flatAt(500), "TEST.JK").plans[0].stop, 498);
-    assert.equal(analysed(flatAt(5000), "TEST.JK").plans[0].stop, 4990);
+    const stop = (price: number) => {
+      const { s } = analysed(flatAt(price), "TEST.JK");
+      return levelsOf(s, s.candles.length - 1, 1, price)!.stop;
+    };
+    assert.equal(stop(500), 498);
+    assert.equal(stop(5000), 4990);
   });
 
   it("drops a level that rounds onto the close", () => {
@@ -1040,6 +1197,23 @@ describe("the chart", () => {
     const thin = { ...a, plans: a.plans.map((plan) => ({ ...plan, odds: plan.odds.map((odds) => ({ ...odds, trades: 12 })) })) };
     assert.match(svgOf(thin), />~\d+%</);
     assert.match(svgOf(thin), /baru 12 kasus/);
+  });
+
+  it("tells Friday which figure the chart shows when past cases are too few", () => {
+    const thin = { ...a, plans: a.plans.map((plan) => ({ ...plan, odds: plan.odds.map((odds, i) => ({ ...odds, trades: i ? 12 : 40 })) })) };
+    const svg = svgOf(thin);
+    const report = reportOf(thin);
+    const [plan] = thin.plans;
+    const shown = (o: { reached: number; probability: number }) => [Math.round(o.reached * 100), Math.round(o.probability * 100)];
+    const [reached2, profit2] = shown(plan.random[1]);
+    assert.ok(svg.includes(`>~${reached2}%<`) && svg.includes(`>~${profit2}%<`));
+    const tp2 = report.split("\n").find((line) => line.startsWith("  TP2:"))!;
+    assert.match(tp2, new RegExp(`random entries reached ${reached2}%, ended in profit ${profit2}%`));
+    assert.match(tp2, /the chart shows the random-entry figures for this target, marked ~/);
+    const tp1 = report.split("\n").find((line) => line.startsWith("  TP1:"))!;
+    assert.doesNotMatch(tp1, /chart shows/, "TP1 has enough cases, so the chart shows its own figure");
+    assert.ok(svg.includes(`>${shown(plan.odds[0])[0]}%<`));
+    assert.match(report, /give those as its chance, as the chart does/);
   });
 
   it("zooms in when older moves would squash the plan", () => {

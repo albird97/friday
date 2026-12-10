@@ -68,6 +68,7 @@ function formatPrice(price: number): string {
 /** Older moves can squash a plan into a few pixels, so the chart zooms in on the recent candles when they would. */
 function candlesToShow(a: Analysis): number {
   const levels = a.plans.flatMap((plan) => [plan.entry, plan.stop, ...plan.targets.slice(0, 2)]);
+  if (!levels.length) return Math.min(CANDLES, a.s.candles.length);
   const planSpan = Math.max(...levels) - Math.min(...levels);
   const range = (count: number) => {
     const recent = a.s.candles.slice(-count);
@@ -153,6 +154,20 @@ function planCard(a: Analysis, plan: Plan, top: number): string {
   ].join("");
 }
 
+/** In place of plan cards, why there's no plan. */
+function noPlanCard(a: Analysis, top: number): string {
+  const [heading, reason] =
+    a.status === "AVOID"
+      ? ["Tidak ada rencana selama semua indikator turun", "Saham Indonesia tidak bisa short. Tunggu indikator tidak lagi searah turun."]
+      : ["Tidak ada rencana", a.belowFloor ? "Stop-nya akan di bawah 50, harga terendah papan reguler BEI." : "Belum ada level yang bisa dipakai."];
+  return [
+    box(16, top, WIDTH - 32, CARD.height, COLOUR.card, 1, 10),
+    box(16, top, 7, CARD.height, STATUS[a.status].colour, 1, 3),
+    text(38, top + 34, heading, { size: 25, colour: STATUS[a.status].colour, bold: true }),
+    text(38, top + 72, reason, { size: 22 }),
+  ].join("");
+}
+
 /** Lines through the last two swings, the way a trader would draw the trend by hand. */
 function swingMarks(a: Analysis, first: number, x: (index: number) => number, y: (price: number) => number): string {
   const { s, trend } = a;
@@ -202,7 +217,7 @@ export function svgOf(a: Analysis): string {
   const x = (index: number) => CHART.left + (index - first + 0.5) * step;
   const inView = (price: number) => price >= bottom && price <= top;
 
-  const height = CARD.top + plans.length * (CARD.height + CARD.gap) + 34;
+  const height = CARD.top + Math.max(plans.length, 1) * (CARD.height + CARD.gap) + 34;
   const parts = [box(0, 0, WIDTH, height, COLOUR.background)];
 
   const tick = niceStep((top - bottom) / 7);
@@ -276,6 +291,7 @@ export function svgOf(a: Analysis): string {
     parts.push(text(16, 932, `Rentang ${band.candles} candle ke depan (80%): ${formatPrice(band.low80)} – ${formatPrice(band.high80)}`, { size: 24, bold: true }));
   }
   plans.forEach((plan, i) => parts.push(planCard(a, plan, CARD.top + i * (CARD.height + CARD.gap))));
+  if (!plans.length) parts.push(noPlanCard(a, CARD.top));
   const note = a.status === "AVOID" ? "Sinyal turun: saham Indonesia tidak bisa short. " : "";
   parts.push(text(16, height - 12, `${note}Peluang = frekuensi historis, bukan janji. Bukan saran investasi.`, { size: 18, colour: COLOUR.muted }));
 

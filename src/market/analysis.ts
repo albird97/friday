@@ -19,7 +19,14 @@ const Z = 1.96;
 type Side = 1 | -1;
 
 /** The prices an order can really use: rounding them, and the next one along. */
-export type Pricing = { round: (price: number) => number; step: (price: number, side: Side) => number };
+export type Pricing = {
+  round: (price: number) => number;
+  step: (price: number, side: Side) => number;
+  /** What crossing the spread costs on each side of a trade, in price, where the cost percent leaves it out. */
+  spread: (price: number) => number;
+  /** The lowest price a long's stop can be placed at. */
+  floor: number;
+};
 
 /** IDX price steps: orders at any other price are rejected. */
 function idxTick(price: number): number {
@@ -32,10 +39,27 @@ function idxTick(price: number): number {
 const idxRound = (price: number) => Math.round(price / idxTick(price)) * idxTick(price);
 const plainRound = (price: number) => Number(price >= 1000 ? price.toFixed(2) : price.toPrecision(6));
 
-const IDX: Pricing = { round: idxRound, step: (price, side) => price + side * idxTick(side > 0 ? price : price - 1) };
+/** The lowest price on IDX's regular board, so a stop order below it can't be placed there. */
+export const IDX_FLOOR = 50;
+
+// Fills at exact prices never pay the spread, and a flat percentage hides it on cheap stocks: at 50 rupiah one price
+// step is 2%. So IDX trades pay one step on each side on top of the fees.
+const IDX: Pricing = { round: idxRound, step: (price, side) => price + side * idxTick(side > 0 ? price : price - 1), spread: idxTick, floor: IDX_FLOOR };
 const PLAIN: Pricing = {
   round: plainRound,
   step: (price, side) => plainRound(price + side * (price >= 1000 ? 0.01 : 10 ** (Math.floor(Math.log10(price)) - 5))),
+  spread: () => 0,
+  floor: 0,
+};
+
+/** US shares trade in cents from $1, and in hundredths of a cent below it: brokers reject any other price. */
+const usTick = (price: number) => (price >= 1 ? 0.01 : 0.0001);
+const centsRound = (price: number) => Number((Math.round(price / usTick(price)) * usTick(price)).toFixed(price >= 1 ? 2 : 4));
+const CENTS: Pricing = {
+  round: centsRound,
+  step: (price, side) => centsRound(price + side * usTick(side > 0 ? price : price - 0.0001)),
+  spread: () => 0,
+  floor: 0,
 };
 
 export type Study = {
@@ -127,17 +151,28 @@ function votes(s: Study, i: number): number {
 
 const allAgree = (s: Study, i: number) => Math.abs(votes(s, i)) === (s.hasVolume[i] ? 6 : 5);
 
+/** Every indicator points down: a state that lasts as long as they agree, not just the candle where it formed. */
+export const allBearish = (s: Study, i: number) => allAgree(s, i) && votes(s, i) < 0;
+
 /** All indicators agree, and only just started to: a move that's been running for a while is no longer a fresh entry. */
 export function confluenceAt(s: Study, i: number): number {
   return allAgree(s, i) && !allAgree(s, i - 1) ? Math.sign(votes(s, i)) : 0;
 }
 
-/** The price that has to break: the nearest swing, or the last few candles' extreme when that's closer. */
-function breakLevel(s: Study, i: number, side: Side): number | undefined {
+/**
+ * The price that has to break, on the price steps: the nearest swing, or the last few candles' extreme when that's
+ * closer. A candle that closed at its extreme leaves nothing beyond the close, so the break is then one step past it.
+ */
+function breakLevel(s: Study, i: number, side: Side): number {
+  const { round, step } = s.pricing;
   const recent = s.candles.slice(Math.max(0, i - 4), i + 1);
   const extreme = side > 0 ? Math.max(...recent.map((c) => c.high)) : Math.min(...recent.map((c) => c.low));
-  const candidates = [extreme, nextSwing(s, i, side)].filter((price): price is number => price !== undefined && (price - s.closes[i]) * side > 0);
-  return candidates.length ? (side > 0 ? Math.min(...candidates) : Math.max(...candidates)) : undefined;
+  const candidates = [extreme, nextSwing(s, i, side)]
+    .filter((price): price is number => price !== undefined)
+    .map(round)
+    .filter((price) => (price - s.closes[i]) * side > 0);
+  if (candidates.length) return side > 0 ? Math.min(...candidates) : Math.max(...candidates);
+  return step(round(side > 0 ? s.candles[i].high : s.candles[i].low), side);
 }
 
 /** Where a plan means to enter, which sets its stop and targets, and where it would really have filled. */
@@ -153,9 +188,7 @@ export const confluenceEntry: Rule = (s, i, side) => (confluenceAt(s, i) === sid
 
 /** A stop order resting at the break level through the next candle, filled at the open if a gap jumps past it. */
 export const breakoutEntry: Rule = (s, i, side) => {
-  const broken = breakLevel(s, i, side);
-  if (broken === undefined) return undefined;
-  const level = s.pricing.round(broken);
+  const level = breakLevel(s, i, side);
   const next = s.candles[i + 1];
   if (((side > 0 ? next.high : next.low) - level) * side < 0) return undefined;
   return { planned: level, fill: side > 0 ? Math.max(level, next.open) : Math.min(level, next.open) };
@@ -175,16 +208,27 @@ export function stopFor(s: Study, i: number, side: Side, entry: number): { stop:
 
 export type Levels = { entry: number; stop: number; swing?: number; risk: number; targets: number[] };
 
+/** A stop on the price steps. In a very quiet stock it can round onto the entry; the next price along is then the closest. */
+function stopPrice(s: Study, i: number, side: Side, entry: number): { stop: number; swing?: number } {
+  const { round, step } = s.pricing;
+  const { stop, swing } = stopFor(s, i, side, entry);
+  return { stop: round(stop) === entry ? step(entry, side > 0 ? -1 : 1) : round(stop), swing };
+}
+
+/** Whether a long's stop would sit below the lowest price an order can use, so the plan can't be placed as written. */
+export function stopBelowFloor(s: Study, i: number, side: Side, planned: number): boolean {
+  return side > 0 && stopPrice(s, i, side, s.pricing.round(planned)).stop < s.pricing.floor;
+}
+
 /** A plan's prices. Printed plans and backtests both come through here, so what's measured is what's printed. */
 export function levelsOf(s: Study, i: number, side: Side, planned: number): Levels | undefined {
   const { round, step } = s.pricing;
   const entry = round(planned);
-  const { stop: rawStop, swing } = stopFor(s, i, side, entry);
-  // In a very quiet stock the stop can round onto the entry, and targets can round onto each other where the price
-  // step changes. The next price along is then the closest they can really be.
-  const stop = round(rawStop) === entry ? step(entry, side > 0 ? -1 : 1) : round(rawStop);
+  if (stopBelowFloor(s, i, side, entry)) return undefined;
+  const { stop, swing } = stopPrice(s, i, side, entry);
   const risk = (entry - stop) * side;
   if (!(risk > 0)) return undefined;
+  // Targets can round onto each other where the price step changes; the next price along is then the closest.
   const targets: number[] = [];
   for (const target of TARGETS) {
     const previous = targets.at(-1) ?? entry;
@@ -224,11 +268,17 @@ function tradeAt(s: Study, i: number, side: Side, { planned, fill }: Entry, cost
   if (!levels || goal === undefined) return undefined;
   const exit = exitOf(s.candles, i + 1, side, levels.stop, goal, fill === s.candles[i + 1].open);
   const gain = ((exit.price - fill) * side) / levels.risk;
-  const cost = ((costPercent / 100) * fill) / levels.risk;
+  const cost = ((costPercent / 100) * fill + s.pricing.spread(fill) + s.pricing.spread(exit.price)) / levels.risk;
   return { index: i, result: gain - cost, reached: gain > 0 && (exit.price - goal) * side >= 0, end: exit.index };
 }
 
 const lastEntry = (s: Study) => s.candles.length - HOLD - 2; // later trades can't be seen through to the end
+
+/** A long-only market offers no long while every indicator points down, so its record leaves those candles out too. */
+export const unlessFalling =
+  (rule: Rule): Rule =>
+  (s, i, side) =>
+    allBearish(s, i) ? undefined : rule(s, i, side);
 
 /** Replays a rule on one side, one position at a time, as a person following it would. */
 export function backtest(s: Study, rule: Rule, side: Side, costPercent: number, target: number): Trade[] {
@@ -374,11 +424,12 @@ export function trendAt(s: Study, i: number): Trend {
 }
 
 const isIdx = (series: Series) => series.symbol.endsWith(".JK");
-const pricingOf = (series: Series) => (isIdx(series) ? IDX : PLAIN);
+const isUsShare = (series: Series) => series.currency === "USD" && (series.kind === "stock" || series.kind === "ETF");
+const pricingOf = (series: Series) => (isIdx(series) ? IDX : isUsShare(series) ? CENTS : PLAIN);
 
 export const roundPrice = (price: number, series: Series) => pricingOf(series).round(price);
 
-/** Round-trip fees and spread assumed for a retail trader, in percent of the price. */
+/** Round-trip fees and spread assumed for a retail trader, in percent of the price. IDX adds the spread in price steps. */
 function costPercent(series: Series): number {
   if (isIdx(series)) return 0.45;
   if (series.kind === "forex") return 0.02;
@@ -409,7 +460,11 @@ export type Analysis = {
   edgePossible: boolean;
   s: Study;
   costPercent: number;
+  /** The costs every past case paid, in words. */
+  costs: string;
   longOnly: boolean;
+  /** No long plan, because its stop would be below the lowest price IDX's regular board allows. */
+  belowFloor: boolean;
   status: Status;
   signal: number;
   trend: Trend;
@@ -465,11 +520,16 @@ export function analyze(series: Series, tf: Timeframe, now: number, higher?: { s
     };
   };
 
+  let belowFloor = false;
   const plan = (side: Side, planned: number, setup: Plan["setup"], past: ReturnType<typeof record>, trigger?: number): Plan | undefined => {
     const levels = levelsOf(s, last, side, planned);
-    if (!levels) return undefined;
+    if (!levels) {
+      belowFloor ||= stopBelowFloor(s, last, side, planned);
+      return undefined;
+    }
     const count = levels.targets.length;
-    const passed = trigger !== undefined && (series.price - levels.entry) * side >= 0;
+    // A stop order at the trigger hasn't been jumped until price trades beyond it.
+    const passed = trigger !== undefined && (series.price - levels.entry) * side > 0;
     return { ...levels, side, setup, trigger, passed, edge: past.edge, odds: past.odds.slice(0, count), random: past.random.slice(0, count) };
   };
 
@@ -480,16 +540,22 @@ export function analyze(series: Series, tf: Timeframe, now: number, higher?: { s
   const forecast = rangeForecast(s, horizonFor(tf));
 
   const signal = confluenceAt(s, last);
-  const avoid = signal < 0 && longOnly;
+  // Retail traders can't short Indonesian stocks, so while everything points down there is nothing to offer, not even a
+  // long breakout against the fall.
+  const avoid = longOnly && allBearish(s, last);
   const confirmed = signal && !avoid ? record(confluenceEntry, signal as Side) : undefined;
   const live = confirmed?.edge ? plan(signal as Side, s.closes[last], "confluence", confirmed) : undefined;
   const status: Status = avoid ? "AVOID" : live ? (signal > 0 ? "READY_LONG" : "READY_SHORT") : "WAIT";
+  const breakout = longOnly ? unlessFalling(breakoutEntry) : breakoutEntry;
   const scenario = (side: Side) => {
-    const candle = series.candles[last];
-    const level = breakLevel(s, last, side) ?? (side > 0 ? (levels.resistances[0]?.price ?? candle.high) : (levels.supports[0]?.price ?? candle.low));
-    return plan(side, level, "breakout", record(breakoutEntry, side), round(level));
+    const level = breakLevel(s, last, side);
+    return plan(side, level, "breakout", record(breakout, side), level);
   };
-  const plans = live ? [live] : sides.flatMap((side) => scenario(side) ?? []);
+  const plans = live ? [live] : avoid ? [] : sides.flatMap((side) => scenario(side) ?? []);
+  const warnings = warningsFor(series, tf, s, now);
+  if (belowFloor && !plans.length) {
+    warnings.push(`There's no plan: its stop would be below ${IDX_FLOOR}, the lowest price on IDX's regular board, so the order couldn't be placed there.`);
+  }
 
   const higherStudy = higher && higher.series.candles.length >= MIN_CANDLES ? study(higher.series.candles) : undefined;
   return {
@@ -498,7 +564,9 @@ export function analyze(series: Series, tf: Timeframe, now: number, higher?: { s
     edgePossible,
     s,
     costPercent: cost,
+    costs: `${cost}% round-trip costs${longOnly ? " plus one price step on each side for the spread" : ""}`,
     longOnly,
+    belowFloor: belowFloor && !plans.length,
     status,
     signal,
     trend: trendAt(s, last),
@@ -506,7 +574,7 @@ export function analyze(series: Series, tf: Timeframe, now: number, higher?: { s
     levels,
     band: forecast && { ...forecast, low80: round(forecast.low80), high80: round(forecast.high80), low90: round(forecast.low90), high90: round(forecast.high90) },
     plans,
-    warnings: warningsFor(series, tf, s, now),
+    warnings,
   };
 }
 

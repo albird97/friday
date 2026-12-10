@@ -59,7 +59,8 @@ Gratis, tanpa API key, dan sudah dites dari server produksi sebagai user `friday
 - **Sinyal konfluensi:** enam suara (harga vs EMA50, EMA50 vs EMA200, RSI vs 50, histogram MACD, DI saat ADX >= 20, OBV vs
   rata-ratanya) semua searah, dan baru saja menjadi searah.
 - **Breakout:** stop order di swing terdekat atau ekstrem 5 candle terakhir, mana yang lebih dekat, berlaku untuk candle
-  berikutnya. Ini skenario saat TUNGGU.
+  berikutnya. Ini skenario saat TUNGGU. Kalau candle tutup di high (atau low) sehingga tidak ada level di luar harga
+  penutupan, pemicunya satu fraksi di atas high (atau di bawah low), di rencana maupun di uji historis.
 - **Stop:** di luar swing terakhir ditambah 0,25 ATR. Kalau jaraknya di luar 1-3 ATR, pakai 1,5 ATR, dan long tidak pernah
   di bawah separuh harga entry.
 - **Target:** 1R, 2R, 3R, tanpa target di bawah nol. Batas waktu 30 candle.
@@ -79,15 +80,20 @@ Gratis, tanpa API key, dan sudah dites dari server produksi sebagai user `friday
 - **Angka peluang terkalibrasi:** dihitung hanya dari trade sebelumnya lalu dibandingkan dengan trade berikutnya. TP2
   harian: tercetak kena 29,8%, profit 38,5%, nyata 29,5% dan 38,1% dari 11.267 trade. TP2 1H: tercetak 28,5% dan 35,1%,
   nyata 28,6% dan 35,6% dari 26.294 trade.
-- **Skenario yang sudah lewat:** kalau harga terkini sudah melewati pemicu, rencana ditandai `passed` dan peluangnya
-  dinyatakan tidak berlaku.
-- **Saham Indonesia:** level mengikuti fraksi harga, satu lot 100 lembar, sinyal turun menjadi HINDARI, bukan short.
+- **Skenario yang sudah lewat:** kalau harga terkini sudah melewati pemicu (bukan sekadar menyentuhnya), rencana ditandai
+  `passed` dan peluangnya dinyatakan tidak berlaku.
+- **Saham Indonesia:** level mengikuti fraksi harga, satu lot 100 lembar. Selama semua indikator searah turun statusnya
+  HINDARI tanpa rencana apa pun, bukan short dan bukan long melawan turunnya; uji historis skenario long juga melewati
+  candle itu. Biaya 0,45% ditambah satu fraksi tiap sisi untuk spread. Stop tidak pernah di bawah 50, harga terendah papan
+  reguler: rencananya ditolak dan alasannya disebut.
+- **Saham dan ETF AS:** harga dalam sen (di bawah $1 dalam seperseratus sen), karena broker menolak harga lain.
 
 ## Chart
 
 Candle, EMA 20/50/200, volume, garis support dan resistance, trendline, label swing (HH/HL/LH/LL), kerucut rentang 80%,
 dan kotak rencana (entry, SL, TP1-3). Di bawah chart ada kartu tiap rencana berisi harga, peluang kena TP, dan peluang
-profit. Dua kotak saat TUNGGU, satu saat SIAP.
+profit. Dua kotak saat TUNGGU, satu saat SIAP, dan kartu alasan tanpa kotak saat tidak ada rencana. Target dengan kurang
+dari 30 kasus menampilkan angka entry acak bertanda "~", dan laporan untuk Claude menyebutnya supaya teks dan gambar sama.
 
 ## Pertanyaan lanjutan
 

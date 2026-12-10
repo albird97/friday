@@ -421,17 +421,23 @@ trend, a price range, entry, stop and targets) and explains it. Follow-up questi
   78-80% of the time. So Friday never promises accuracy.
 - **Chance of profit is measured, not estimated.** Each plan shows how often the same setup on the same instrument and
   timeframe reached each target and ended in profit, after costs, with the number of past cases, next to what random
-  entries did. The replay uses the plan's exact levels, and a gap past the entry costs what it would really cost. These
-  figures hold up: on daily candles, plans printed a 38.5% chance of profit at TP2 and 38.1% of those 11,267 trades got
-  there. That says how often a plan pays, not that it pays: the average was still slightly negative.
+  entries did. The replay uses the plan's exact levels, and a gap past the entry costs what it would really cost. With
+  fewer than 30 past cases a target's own figure means little, so the chart shows what random entries did, marked "~",
+  and Friday says so. These figures hold up: on daily candles, plans printed a 38.5% chance of profit at TP2 and 38.1%
+  of those 11,267 trades got there. That says how often a plan pays, not that it pays: the average was still slightly
+  negative.
 - **Ready is rare and unproven.** A plan is only called ready on daily candles or longer, when its history beats random
   entries by more than chance. Walked forward over 32 instruments that was about 1 signal in 20, at +0.26R ±0.28 per
   trade: encouraging, not proof. Below daily candles the signals lost money after costs, so no edge is claimed there.
 - **Waiting scenarios aren't recommendations.** Most of the time Friday says to wait and gives two stop-order scenarios
   so people have a plan either way. On their own those breakouts lost money on average after costs (-0.05R on daily
   candles), which Friday shows rather than hides.
-- **Indonesian stocks** use IDX price steps and lots, and a falling stock reads "avoid", because retail traders can't
-  short them.
+- **Prices are ones an order can use.** A scenario's trigger is the nearest level beyond the close, or one price step past
+  the candle's high or low when it closed there. US shares and ETFs are priced in cents.
+- **Indonesian stocks** use IDX price steps and lots. Their costs add one price step on each side for the spread, which
+  matters on cheap stocks: at 50 rupiah one step is 2%. A stop is never below 50, the regular board's lowest price:
+  Friday gives no plan and says why instead. While every indicator points down a stock reads "avoid" with no plan at all,
+  because retail traders can't short them; the long scenario's history leaves those candles out too.
 - **2-day and 3-day candles** count from a fixed start, so a new day only adds to the newest candle instead of
   regrouping every one.
 
