@@ -618,6 +618,9 @@ npm run dev       # restart on file changes
 `test/ops.test.ts` runs the server scripts' backup, restore, update rollback and nginx site with `systemctl`, `nginx`
 and `certbot` stubbed out, so they need no root.
 
+Every push and pull request runs the typecheck, these tests and a check of the shell scripts on GitHub
+(`.github/workflows/ci.yml`).
+
 Code map: `src/whatsapp.ts` (WhatsApp connection) → `src/bot.ts` (access, commands, attachments) → `src/agent.ts`
 (Claude loop) → `src/tools.ts` (reminders, memory, documents, images, messages). Documents are rendered locally in
 `src/docs/`; images go through `src/images.ts`; market analysis lives in `src/market/`. The dashboard is `src/admin/`:

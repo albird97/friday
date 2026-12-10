@@ -13,7 +13,7 @@ import { addContact, allContacts, contactByNumber, isAdmin, isDisabled, removeCo
 import { db } from "./db.js";
 import { clipAttachment, readDocx, readXlsx } from "./docs/read.js";
 import { clip } from "./format.js";
-import { imagesEnabled, saveImage } from "./images.js";
+import { imagesEnabled, MAX_IMAGE_PIXELS, saveImage } from "./images.js";
 import { chatModel, currentModel, FAMILIES, isFamily, latestModel, personOf, setChatModel, setModel } from "./model.js";
 import { errandFor, errandIncoming, errandNotes } from "./errands.js";
 import { connectMessage, disconnect, googleAccount, googleAllowed, googleEnabled, youtubeMessage } from "./google.js";
@@ -58,6 +58,8 @@ export type Incoming = {
   addressed: boolean;
   /** True when triggered by a due scheduled task (tighter budget guard, if configured). */
   isScheduledTask?: boolean;
+  /** Called once the message is going to Claude: not when it's dropped first (paused, switched off, over the limit). */
+  onTurn?: () => void;
 };
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -126,6 +128,7 @@ export async function runScheduledTask(task: Reminder, outbox: Outbox): Promise<
   // note: nobody is waiting, it would be edited into the answer behind this record's back, and a run with nothing to
   // say would leave it in the chat.
   const said: string[] = [];
+  let ran = false;
   const { sendProgress: _noProgress, ...quiet } = outbox;
   const watching: Outbox = {
     ...quiet,
@@ -140,10 +143,13 @@ export async function runScheduledTask(task: Reminder, outbox: Outbox): Promise<
       text: `[Scheduled task #${task.id} that ${owner.name} set up, due now: ${task.text}]${last}`,
       addressed: true,
       isScheduledTask: true,
+      onTurn: () => (ran = true),
     },
     watching,
   );
-  db.prepare("UPDATE reminders SET last_said = ? WHERE id = ?").run(said.join("\n"), task.id);
+  // A run that was dropped (Friday paused, the owner over the day's limit) says nothing about what there was to say, so
+  // the last run that did happen stays the one the next is compared with.
+  if (ran) db.prepare("UPDATE reminders SET last_said = ? WHERE id = ?").run(said.join("\n"), task.id);
 }
 
 async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
@@ -212,6 +218,7 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
     return;
   }
 
+  msg.onTurn?.();
   const content = await toContent(msg);
   if (!content) return;
   const errands = errandNotes(chat);
@@ -686,7 +693,7 @@ type ImageType = "image/jpeg" | "image/png" | "image/gif" | "image/webp";
 async function readableImage(mimetype: string, data: Buffer): Promise<{ mimetype: ImageType; data: Buffer } | undefined> {
   if (IMAGE_TYPES.has(mimetype) && data.length <= MAX_IMAGE_BYTES) return { mimetype: mimetype as ImageType, data };
   try {
-    const jpeg = await sharp(data).rotate().resize(2048, 2048, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+    const jpeg = await sharp(data, { limitInputPixels: MAX_IMAGE_PIXELS }).rotate().resize(2048, 2048, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
     return { mimetype: "image/jpeg", data: jpeg };
   } catch {
     return undefined;

@@ -12,6 +12,11 @@ import { db } from "./db.js";
 export type StoredImage = { id: number; chatId: string; mimetype: string; data: Buffer };
 
 const IMAGE_RETENTION_DAYS = 30;
+/**
+ * The most pixels an incoming picture may have before it's opened: 50 megapixels covers a phone's full-size photo. A
+ * small file can claim far more (a "decompression bomb"), and decoding it would use up Friday's memory.
+ */
+export const MAX_IMAGE_PIXELS = 50_000_000;
 const imageDir = path.join(config.DATA_DIR, "images");
 fs.mkdirSync(imageDir, { recursive: true });
 
@@ -81,7 +86,7 @@ export function outputSize(aspectRatio: string | undefined, fallback?: { width: 
 /** Cloudflare Workers AI (FLUX.2) — the free plan covers roughly 90 images a day. */
 async function cloudflareImage(req: ImageRequest): Promise<ImageResult> {
   const inputs = req.inputs ?? [];
-  const first = inputs[0] && (await sharp(inputs[0].data).rotate().metadata());
+  const first = inputs[0] && (await sharp(inputs[0].data, { limitInputPixels: MAX_IMAGE_PIXELS }).rotate().metadata());
   const size = outputSize(req.aspectRatio, first?.width && first.height ? { width: first.width, height: first.height } : undefined);
 
   const form = new FormData();
@@ -90,7 +95,7 @@ async function cloudflareImage(req: ImageRequest): Promise<ImageResult> {
   form.append("height", String(size.height));
   for (const [i, img] of inputs.slice(0, 4).entries()) {
     // The model takes reference images up to 512×512.
-    const small = await sharp(img.data).rotate().resize(512, 512, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
+    const small = await sharp(img.data, { limitInputPixels: MAX_IMAGE_PIXELS }).rotate().resize(512, 512, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer();
     form.append(`input_image_${i}`, new Blob([new Uint8Array(small)], { type: "image/jpeg" }), `input_${i}.jpg`);
   }
 
