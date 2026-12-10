@@ -1,5 +1,6 @@
 import { config } from "./config.js";
 import { db } from "./db.js";
+import { FAMILIES, familyOf, type Family } from "./model.js";
 import { localDay } from "./time.js";
 
 // Claude token use per person, for the admin's /usage report. Group turns count for whoever spoke; errand turns
@@ -8,18 +9,31 @@ import { localDay } from "./time.js";
 export type Person = { number: string; name: string };
 export type Usage = { input: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number; output: number; webSearches: number };
 
-// List prices in USD per million tokens (Claude API docs). Cache writes cost 1.25× input for the 5-minute TTL and 2×
-// for the 1-hour one; web search is $10 per 1,000 searches. Unknown models (e.g. a safety fallback) use Opus 5.5.
-const PRICES: [prefix: string, input: number, output: number, cacheRead: number][] = [
-  ["claude-opus-5-5", 4, 20, 0.2],
-  ["claude-sonnet-5-5", 2, 10, 0.2],
-  ["claude-haiku-5-5", 0.1, 0.5, 0.01],
-  ["claude-fable-5-1", 10, 50, 0.25],
-];
+// List prices in USD per million tokens (Claude API docs), by family: Friday follows each family's newest version as
+// soon as it comes out, so a version-by-version table would price it as something else until edited. Cache writes cost
+// 1.25× input for the 5-minute TTL and 2× for the 1-hour one; web search is $10 per 1,000 searches. Models of no known
+// family (e.g. a safety fallback) use Opus, and are logged once.
+const PRICES: Record<Family, [input: number, output: number, cacheRead: number]> = {
+  opus: [4, 20, 0.2],
+  sonnet: [2, 10, 0.2],
+  haiku: [0.1, 0.5, 0.01],
+  fable: [10, 50, 0.25],
+};
 const WEB_SEARCH = 10 / 1000;
+const unpriced = new Set<string>();
+
+/** The family a model id belongs to, also with a suffix familyOf doesn't know (e.g. "claude-opus-5-5[1m]"). */
+function priceFamily(model: string): Family | undefined {
+  return familyOf(model) ?? FAMILIES.find((family) => model.startsWith(`claude-${family}-`));
+}
 
 export function costOf(model: string, u: Usage): number {
-  const [, input, output, cacheRead] = PRICES.find(([prefix]) => model.startsWith(prefix)) ?? PRICES[0];
+  const family = priceFamily(model);
+  if (!family && !unpriced.has(model)) {
+    unpriced.add(model);
+    console.warn(`No price known for the model "${model}"; estimating its cost at Opus prices.`);
+  }
+  const [input, output, cacheRead] = PRICES[family ?? "opus"];
   const perToken = (u.input * input + u.output * output + u.cacheRead * cacheRead + u.cacheWrite5m * input * 1.25 + u.cacheWrite1h * input * 2) / 1e6;
   return perToken + u.webSearches * WEB_SEARCH;
 }

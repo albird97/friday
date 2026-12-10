@@ -5,6 +5,10 @@ import { z } from "zod";
 // .env wins over variables already in the shell, so the bot always runs with the settings in its own file.
 dotenv.config({ path: process.env.DOTENV_CONFIG_PATH ?? ".env", override: true, quiet: true });
 
+// A number left empty (`DAILY_MESSAGE_LIMIT=` in .env) is unset, so it gets its default. Read as a number it would be
+// 0, which for most of these means "off" or "unlimited".
+const num = <T extends z.ZodType>(schema: T) => z.preprocess((value) => (typeof value === "string" && value.trim() === "" ? undefined : value), schema);
+
 const Env = z.object({
   // Image creation/editing. "cloudflare" is free (Workers AI free plan); "gemini" is paid per image.
   IMAGE_PROVIDER: z.enum(["cloudflare", "gemini"]).default("cloudflare"),
@@ -25,22 +29,22 @@ const Env = z.object({
   // Empty = no fallback.
   FRIDAY_AI_FALLBACK: z.enum(["", "anthropic-api", "claude-agent-sdk"]).default(""),
   // One turn may take this long. For anthropic-api it is each request's timeout, as before (the SDK's 10 minutes).
-  FRIDAY_AI_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(600),
+  FRIDAY_AI_TIMEOUT_SECONDS: num(z.coerce.number().int().positive().default(600)),
   // claude-agent-sdk only. Each running turn is a Claude Code process of a few hundred MB, and Friday's service is
   // capped at MemoryMax=480M (scripts/linux-service.sh): more than one at a time needs a higher cap first.
-  CLAUDE_AGENT_MAX_CONCURRENT: z.coerce.number().int().positive().default(1),
+  CLAUDE_AGENT_MAX_CONCURRENT: num(z.coerce.number().int().positive().default(1)),
   // Keep a finished Claude Code process warm for this many seconds so quick back-and-forth messages in the same chat
   // skip the process cold-start. Evicted immediately when another chat needs the slot or the session resets. 0 = off.
-  CLAUDE_AGENT_IDLE_SECONDS: z.coerce.number().int().min(0).default(90),
+  CLAUDE_AGENT_IDLE_SECONDS: num(z.coerce.number().int().min(0).default(90)),
   // Defer large MCP tool lists behind Claude Code's tool search to cut per-chat cache writes ("auto" enables it when a
   // chat has >= 25 Friday tools, "on" always, "off" never).
   CLAUDE_AGENT_TOOL_SEARCH: z.enum(["auto", "on", "off"]).default("auto"),
   // Optional per-turn cost guard (USD) for claude-agent-sdk so one runaway multi-step turn can't burn credit. 0 = off.
-  FRIDAY_MAX_TURN_USD: z.coerce.number().min(0).default(0),
+  FRIDAY_MAX_TURN_USD: num(z.coerce.number().min(0).default(0)),
   // Tighter per-turn cost guard (USD) for scheduled tasks and non-contact guests in groups. 0 = use FRIDAY_MAX_TURN_USD.
-  FRIDAY_MAX_TASK_USD: z.coerce.number().min(0).default(0),
+  FRIDAY_MAX_TASK_USD: num(z.coerce.number().min(0).default(0)),
   // Show a live progress note in WhatsApp when tools take longer than this many seconds before any reply text. 0 = off.
-  FRIDAY_PROGRESS_AFTER_SECONDS: z.coerce.number().int().min(0).default(12),
+  FRIDAY_PROGRESS_AFTER_SECONDS: num(z.coerce.number().int().min(0).default(12)),
   // Where Claude Code keeps its settings and conversations; empty = DATA_DIR/claude-agent (the only writable place
   // under systemd). Never the server user's own ~/.claude, so no stored claude.ai sign-in can be picked up.
   CLAUDE_AGENT_DIR: z.string().default(""),
@@ -54,13 +58,13 @@ const Env = z.object({
   // In groups: "everyone" lets any member talk to the bot (by mention/reply), "contacts" only known contacts.
   GROUP_ACCESS: z.enum(["everyone", "contacts"]).default("everyone"),
   // Messages per person per day (the admin is exempt). 0 = unlimited.
-  DAILY_MESSAGE_LIMIT: z.coerce.number().int().min(0).default(50),
+  DAILY_MESSAGE_LIMIT: num(z.coerce.number().int().min(0).default(50)),
   // Optional: link with an 8-character pairing code instead of a QR code (bot's own number, digits only).
   PAIRING_NUMBER: z.string().default(""),
   DATA_DIR: z.string().default("./data"),
   // A chat's conversation starts fresh after this much silence, or once it grows past this many tokens.
-  SESSION_IDLE_HOURS: z.coerce.number().positive().default(1),
-  SESSION_MAX_TOKENS: z.coerce.number().positive().default(40_000),
+  SESSION_IDLE_HOURS: num(z.coerce.number().positive().default(1)),
+  SESSION_MAX_TOKENS: num(z.coerce.number().positive().default(40_000)),
   // When it starts fresh, this model writes a short summary of everything before, so a long conversation keeps its
   // context without re-sending all of it every message (src/ai/summary.ts). Empty = only the last messages carry over.
   FRIDAY_SUMMARY_MODEL: z.string().default("claude-haiku-5-5"),
@@ -86,9 +90,9 @@ const Env = z.object({
   // Numbers that may pick the Claude model of their own private chat with /switch. The admin always can, groups too.
   SWITCH_USERS: z.string().default(""),
   // New errands per day across everyone — messaging strangers a lot gets a number flagged as spam.
-  ERRAND_DAILY_LIMIT: z.coerce.number().int().min(0).default(10),
+  ERRAND_DAILY_LIMIT: num(z.coerce.number().int().min(0).default(10)),
   // Access requests from the website answered per day. Each one is a reply to a stranger who wrote first.
-  ACCESS_REQUEST_DAILY_LIMIT: z.coerce.number().int().min(0).default(20),
+  ACCESS_REQUEST_DAILY_LIMIT: num(z.coerce.number().int().min(0).default(20)),
   // Google: each contact links their own account with /google. Client id and secret come from the Google Cloud project;
   // GOOGLE_TOKEN_KEY (64 hex characters, `openssl rand -hex 32`) encrypts their tokens. All empty = Google is off.
   // The same key encrypts Hevy API keys: with it set, anyone can link their Hevy with /hevy (no other setting needed).
@@ -115,17 +119,17 @@ const Env = z.object({
   SHOPEE_API_URL: z.string().default("https://partner.shopeemobile.com").transform((url) => url.replace(/\/+$/, "")),
   // Friday's public address, e.g. https://fridayai.my.id. Its pages (privacy policy, Google's redirect) listen on WEB_PORT.
   PUBLIC_URL: z.string().default("").transform((url) => url.replace(/\/+$/, "")),
-  WEB_PORT: z.coerce.number().int().positive().default(3210),
+  WEB_PORT: num(z.coerce.number().int().positive().default(3210)),
   // Tell the admin (never block anyone) when Claude spending today passes these estimated dollar amounts. 0 = off.
-  USAGE_ALERT_DAILY_TOTAL: z.coerce.number().min(0).default(20),
-  USAGE_ALERT_DAILY_PERSON: z.coerce.number().min(0).default(5),
+  USAGE_ALERT_DAILY_TOTAL: num(z.coerce.number().min(0).default(20)),
+  USAGE_ALERT_DAILY_PERSON: num(z.coerce.number().min(0).default(5)),
   // The dashboard's token meters: tokens (input, cache and output together, everyone) Friday may use in any 5 hours and
   // any 7 days, shown as a percentage. Friday's own budget, never enforced: the API key has no such windows (those
   // are claude.ai subscription limits, which don't apply to it). 0 = show the totals without a percentage.
-  USAGE_LIMIT_5H_TOKENS: z.coerce.number().int().min(0).default(0),
-  USAGE_LIMIT_WEEK_TOKENS: z.coerce.number().int().min(0).default(0),
+  USAGE_LIMIT_5H_TOKENS: num(z.coerce.number().int().min(0).default(0)),
+  USAGE_LIMIT_WEEK_TOKENS: num(z.coerce.number().int().min(0).default(0)),
   // Only for showing dollar estimates in rupiah (/status).
-  USD_TO_IDR: z.coerce.number().positive().default(16_500),
+  USD_TO_IDR: num(z.coerce.number().positive().default(16_500)),
   // The dashboard at PUBLIC_URL/admin: the username, and the password as a scrypt hash (never the password itself).
   // `sudo scripts/linux-service.sh admin` sets both. Either one empty = the dashboard is off.
   ADMIN_USER: z.string().default(""),
@@ -137,7 +141,12 @@ const Env = z.object({
   BACKUP_DIR: z.string().default("/opt/friday/backups"),
 });
 
-const env = Env.parse(process.env);
+/** The settings in `raw` (normally process.env), with defaults filled in. Throws on an invalid one. */
+export function parseEnv(raw: Record<string, string | undefined>) {
+  return Env.parse(raw);
+}
+
+const env = parseEnv(process.env);
 
 export type Contact = { name: string; number: string };
 
