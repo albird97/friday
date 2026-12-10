@@ -158,7 +158,7 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
   stopReceivingNow = () => {
     stopping = true;
     // Baileys acknowledges a message as it reads it; without its listener it reads none, so none is acknowledged.
-    sock.ws.removeAllListeners("CB:message");
+    sock?.ws.removeAllListeners("CB:message");
   };
 
   const outbox: Outbox = {

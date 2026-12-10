@@ -64,7 +64,8 @@ describe("/remove", () => {
     db.prepare("INSERT INTO spotify_shares (owner, partner, created_at) VALUES (?, ?, 0), (?, ?, 0)").run(ADMIN.number, BUDI.number, BUDI.number, ADMIN.number);
     db.prepare("INSERT INTO access_requests (number, name, day) VALUES (?, 'Budi', '2026-12-01')").run(BUDI.number);
     db.prepare("INSERT INTO google_links (state, number, created_at) VALUES ('pending-state', ?, ?)").run(BUDI.number, Date.now());
-    // A Google token that can't be read makes Google's disconnect throw; Hevy must still be disconnected.
+    // Google's disconnect is made to fail; Hevy must still be disconnected.
+    db.exec("CREATE TEMP TRIGGER google_fails BEFORE DELETE ON google_accounts BEGIN SELECT RAISE(ABORT, 'google is down'); END");
     db.prepare("INSERT INTO google_accounts (number, email, refresh_token, scopes, connected_at) VALUES (?, 'b@x.test', 'garbage', '', 0)").run(BUDI.number);
     db.prepare("INSERT INTO hevy_accounts (number, name, api_key, connected_at) VALUES (?, 'budi', 'x', 0)").run(BUDI.number);
 
@@ -74,6 +75,7 @@ describe("/remove", () => {
       await handleIncoming(dm("/remove Budi"), outbox);
     } finally {
       console.error = original;
+      db.exec("DROP TRIGGER google_fails");
     }
 
     assert.equal(contactByNumber(BUDI.number), undefined);
