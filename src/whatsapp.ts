@@ -194,6 +194,40 @@ export async function downloadMedia(
   return data.length <= maxBytes ? data : undefined;
 }
 
+/**
+ * Runs each chat's `read`s one after another, in the order they were asked for: the next starts once the one before has
+ * settled, and after whoever asked for that one has seen its result. Reading a message can wait on a lookup (a sender's
+ * number, a group's name), and a later message of the chat must not overtake it on its way to the chat's queue.
+ */
+export function inChatOrder<T>(): (chatId: string, read: () => Promise<T>) => Promise<T> {
+  const last = new Map<string, Promise<T>>();
+  return (chatId, read) => {
+    const next = (last.get(chatId) ?? Promise.resolve()).then(read, read);
+    last.set(chatId, next);
+    const forget = () => void (last.get(chatId) === next && last.delete(chatId));
+    next.then(forget, forget);
+    return next;
+  };
+}
+
+/** Group names by id, looked up once. A lookup that fails isn't kept, so the next message tries again. */
+export function groupNameCache(lookup: (jid: string) => Promise<string | undefined>) {
+  const names = new Map<string, string>();
+  return {
+    async get(jid: string): Promise<string> {
+      const known = names.get(jid);
+      if (known) return known;
+      const subject = await lookup(jid).catch(() => undefined);
+      if (subject) names.set(jid, subject);
+      return subject ?? "group";
+    },
+    /** A group's new name, from WhatsApp's own update. */
+    set(jid: string, subject: string) {
+      names.set(jid, subject);
+    },
+  };
+}
+
 // Catalog items list features, not goods: no price (WhatsApp then shows none) and no country of origin.
 const toProduct = (item: CatalogItem, image: { url: string }) =>
   ({ name: item.name, description: item.description, retailerId: item.id, images: [image] }) as unknown as Parameters<WASocket["productUpdate"]>[1];
@@ -266,7 +300,8 @@ export function stopReceiving(): void {
 /** Connects to WhatsApp as a linked device and feeds incoming messages to `onMessage`. */
 export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) => void): Promise<Outbox> {
   let sock: WASocket;
-  const groupNames = new Map<string, string>();
+  const groupNames = groupNameCache((jid) => sock.groupMetadata(jid).then((meta) => meta.subject));
+  const readInOrder = inChatOrder<Incoming | undefined>();
   let closesInARow = 0;
   let stopping = false;
   stopReceivingNow = () => {
@@ -375,13 +410,7 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
     return jidDecode(jid)?.user ?? jid;
   }
 
-  async function groupName(jid: string): Promise<string> {
-    if (!groupNames.has(jid)) {
-      const meta = await sock.groupMetadata(jid).catch(() => undefined);
-      groupNames.set(jid, meta?.subject ?? "group");
-    }
-    return groupNames.get(jid)!;
-  }
+  const groupName = (jid: string) => groupNames.get(jid);
 
   function mediaOf(message: WAMessage, content: WAMessageContent | undefined): Media | undefined {
     const found = mediaIn(content);
@@ -420,7 +449,12 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
     recordVote(poll.id, number, m.pushName ?? undefined, choices);
   }
 
-  async function toIncoming(m: WAMessage): Promise<Incoming | undefined> {
+  /** Reads a message for bot.ts; each chat's messages come out in the order they arrived (inChatOrder). */
+  function toIncoming(m: WAMessage): Promise<Incoming | undefined> {
+    return readInOrder(m.key.remoteJid ?? "", () => readIncoming(m));
+  }
+
+  async function readIncoming(m: WAMessage): Promise<Incoming | undefined> {
     const chatId = m.key.remoteJid;
     if (!m.message || m.key.fromMe || !chatId || chatId.endsWith("@broadcast") || chatId.endsWith("@newsletter")) return;
     const content = normalizeMessageContent(m.message);
@@ -562,6 +596,9 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
     current.ev.on("groups.upsert", (groups) => {
       // This also fires when WhatsApp resends info about groups Friday is already in; never leave one it has talked in.
       for (const g of groups) if (!loadSession(g.id)) void guardGroup(g.id, g.author, g.authorPn);
+    });
+    current.ev.on("groups.update", (updates) => {
+      for (const g of updates) if (g.id && g.subject) groupNames.set(g.id, g.subject);
     });
 
     current.ev.on("messages.upsert", ({ messages, type }) => {
