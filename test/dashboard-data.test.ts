@@ -69,7 +69,7 @@ fs.mkdirSync(BACKUP_DIR, { recursive: true });
 for (const [name, bytes, mtime] of [
   ["friday-2026-11-03.tar.gz", 100, NOW - 2 * DAY],
   ["friday-2026-11-04.tar.gz", 200, NOW - DAY],
-  ["friday-2026-11-05.tar.gz", 300, NOW - 2 * HOUR],
+  ["friday-2026-11-05.tar.gz.age", 300, NOW - 2 * HOUR], // encrypted
 ] as const) {
   const file = path.join(BACKUP_DIR, name);
   fs.writeFileSync(file, Buffer.alloc(bytes));

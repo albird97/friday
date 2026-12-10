@@ -1006,9 +1006,9 @@ function filesIn(dir: string, pattern = /./): { size: number; mtimeMs: number }[
   }
 }
 
-/** The nightly backups (scripts/backup.sh): how many, and the newest. */
+/** The nightly backups (scripts/backup.sh): how many, and the newest. ".age" ones are encrypted (BACKUP_AGE_RECIPIENT). */
 function backupsIn(dir: string): Snapshot["system"]["backups"] {
-  const files = filesIn(dir, /^friday-.*\.tar\.gz$/);
+  const files = filesIn(dir, /^friday-.*\.tar\.gz(\.age)?$/);
   const newest = files?.reduce<{ size: number; mtimeMs: number } | undefined>((a, b) => (a && a.mtimeMs >= b.mtimeMs ? a : b), undefined);
   return {
     dir,

@@ -83,12 +83,39 @@ Friday only works (and only sends reminders) while it's running.
   see the QR code the first time), `restart` after changing `.env`, `uninstall` to remove it.
 - **On your Mac, just for now:** `caffeinate -i npm start` in a terminal; Friday stops when you close it.
 - **On a Linux server that also runs other apps:** `sudo scripts/linux-service.sh install` sets Friday up under
-  `/opt/friday` as a systemd service with its own Node, a 480 MB memory cap and the lowest CPU priority, so it never
-  slows the other apps down. It also backs up the database, the WhatsApp login and `.env` every night at 03:30
-  (14 days in `/opt/friday/backups`; `backup` runs one now — restore steps are in `scripts/backup.sh`). Put your `.env` in `/opt/friday/app/` (to move from another machine, also copy its
-  `data/` folder there and stop the old copy first), then `restart`. `update` pulls new code; `logs` follows the log.
+  `/opt/friday` as a systemd service with its own Node, a 480 MB memory cap, the lowest CPU priority and a sandbox
+  (no other apps' files, kernel settings or devices), so it never slows the other apps down. Put your `.env` in
+  `/opt/friday/app/` (to move from another machine, also copy its `data/` folder there and stop the old copy first),
+  then `restart`, which also makes `.env` readable by Friday's user only. `update` pulls new code, reinstalls and
+  restarts; if the install fails or Friday doesn't stay up for 20 seconds, it goes back to the commit it ran before
+  and says so. `logs` follows the log. See [Backups](#backups) for the nightly backup.
 - **On a server with Docker:** `docker compose up -d`, then `docker compose logs -f` to see the QR code the
-  first time. Data is kept in `./data`.
+  first time. Data is kept in `./data`. Friday runs as the image's unprivileged `node` user (uid 1000) with the same
+  480 MB cap, so a `./data` made by an older image, which ran as root, needs `sudo chown -R 1000:1000 data` once.
+
+### Backups
+
+On Linux, `linux-service.sh` backs up the database, the WhatsApp login and `.env` every night at 03:30, keeping 14
+days in `/opt/friday/backups`; `sudo scripts/linux-service.sh backup` runs one now and shows why if it fails (the
+dashboard also warns when the newest is over 36 hours old). The database copy is taken with Friday's own Node and
+better-sqlite3, so nothing else needs installing.
+
+To put one back: `sudo /opt/friday/app/scripts/linux-service.sh restore <backup>`. It checks the file, stops Friday,
+moves the current database (with its write-ahead files, which SQLite would otherwise replay over the restored copy),
+WhatsApp login and `.env` to `/opt/friday/before-restore-<time>/`, puts the backup's in their place and starts Friday
+again. Delete that folder once Friday works.
+
+A backup holds `.env`, including `GOOGLE_TOKEN_KEY`, which unlocks everyone's stored tokens, so:
+
+- **Encrypt them.** Install [age](https://age-encryption.org) on the server (`sudo apt install age`), make a key pair
+  on another machine (`age-keygen -o friday-backup.key`; it prints the public key) and set
+  `BACKUP_AGE_RECIPIENT=age1…` in `.env`. Backups are then `friday-….tar.gz.age`, readable only with that key: keep it
+  off the server. To restore one, copy the key over for the moment and add it:
+  `sudo /opt/friday/app/scripts/linux-service.sh restore <backup>.tar.gz.age friday-backup.key`, then delete the copy. With the setting on,
+  a backup fails rather than being written unencrypted.
+- **Copy them off the server**, for example nightly from another machine:
+  `rsync -a --rsync-path="sudo rsync" <user>@<server>:/opt/friday/backups/ friday-backups/`. A copy on the same disk
+  goes with the disk.
 
 ## Using Friday
 
@@ -571,9 +598,12 @@ npm test        # first time: npx playwright install chromium webkit
 ```
 
 `scripts/deploy-website.sh` builds on your machine and copies the result to the server, because that server also runs
-other production apps. On the server, `sudo /opt/friday/app/scripts/linux-service.sh web <domain>` writes the nginx
-site: static files for the page, while `/privacy`, `/oauth/` and the dashboard (`/admin`) go to Friday itself on
-`WEB_PORT`.
+other production apps. On the server, `sudo /opt/friday/app/scripts/linux-service.sh web <domain>` writes Friday's
+nginx site (and no other): static files for the page, while `/privacy`, `/oauth/` and the dashboard (`/admin`) go to
+Friday itself on `WEB_PORT` from `.env`, over HTTPS only; port 80 just redirects. The first time, it serves only the
+static page over HTTP while Certbot gets the certificate (`certbot certonly`), then switches to HTTPS; if Certbot
+fails, Friday's pages stay off. Once a certificate exists, rerunning it rewrites the HTTPS site itself and leaves
+Certbot alone.
 
 ## Development
 
@@ -582,6 +612,9 @@ npm test          # unit + end-to-end tests (uses a fake Claude API; no key or c
 npm run typecheck
 npm run dev       # restart on file changes
 ```
+
+`test/ops.test.ts` runs the server scripts' backup, restore, update rollback and nginx site with `systemctl`, `nginx`
+and `certbot` stubbed out, so they need no root.
 
 Code map: `src/whatsapp.ts` (WhatsApp connection) → `src/bot.ts` (access, commands, attachments) → `src/agent.ts`
 (Claude loop) → `src/tools.ts` (reminders, memory, documents, images, messages). Documents are rendered locally in

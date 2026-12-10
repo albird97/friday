@@ -10,6 +10,7 @@ HOST="${DEPLOY_HOST:-$(grep -E '^DEPLOY_HOST=' "$ROOT/.env" 2>/dev/null | cut -d
 cd "$ROOT/website"
 if [ -s "$HOME/.nvm/nvm.sh" ]; then
   set +u # nvm reads variables that may be unset
+  # shellcheck source=/dev/null
   . "$HOME/.nvm/nvm.sh"
   nvm install >/dev/null
   set -u
