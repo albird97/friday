@@ -7,3 +7,10 @@ services:
       DATA_DIR: /data
     volumes:
       - ./data:/data
+    # A small init passes the stop signal on to Node and reaps Claude Code's child processes.
+    init: true
+    # Matches src/index.ts's 80-second wait for running turns to finish before exit.
+    stop_grace_period: 90s
+    # The systemd unit's caps (scripts/linux-service.sh): MemoryMax=480M, plus MemorySwapMax=256M of swap.
+    mem_limit: 480m
+    memswap_limit: 736m

@@ -384,3 +384,21 @@ describe("linux-service.sh settings and units", () => {
     assert.match(https, /location \^~ \/admin\/ \{(?:(?!location)[\s\S])*proxy_pass http:\/\/127\.0\.0\.1:4321;/);
   });
 });
+
+// --- Other ways to run Friday ---------------------------------------------------------------------------------------
+
+describe("other ways to run Friday", () => {
+  it("can run the macOS script the README tells people to run", () => {
+    assert.ok(fs.statSync(path.join(ROOT, "scripts", "macos-service.sh")).mode & 0o100);
+  });
+
+  it("runs the Docker image as an unprivileged user, with the catalog, and stops it cleanly", () => {
+    const docker = read("Dockerfile");
+    assert.match(docker, /^USER node$/m);
+    assert.match(docker, /^COPY catalog \.\/catalog$/m);
+    assert.match(docker, /^CMD \["node", .*"--import", "tsx", "src\/index\.ts"\]$/m);
+    const compose = read("docker-compose.yml");
+    assert.match(compose, /stop_grace_period: 90s/);
+    assert.match(compose, /mem_limit: 480m/);
+  });
+});
