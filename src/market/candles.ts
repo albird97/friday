@@ -103,10 +103,12 @@ function localDates(timeZone: string): (time: number) => number {
  * from each day's first trade, as on a chart: 4h on a stock starts at the open, not at midnight UTC.
  */
 export function resample(candles: Candle[], tf: Timeframe, { timeZone, utcOffset, now, tradingDays }: Clock): Candle[] {
-  if (tf.unit === "d") {
-    // Trading days have no calendar to follow. Counted back from the newest so every group is whole.
-    const start = candles.length % tf.count;
-    return Array.from({ length: Math.floor(candles.length / tf.count) }, (_, i) => merged(candles.slice(start + i * tf.count, start + (i + 1) * tf.count)));
+  // Multi-day groups have to start from a fixed point: counted from the newest, every new day would regroup every candle
+  // and signals would flip on alternate days.
+  if (tf.unit === "d" && tradingDays < 7) {
+    // Trading days have no calendar to follow, so groups count from the oldest day, the listing in Yahoo's full daily
+    // history. A group still short of its days hasn't closed.
+    return Array.from({ length: Math.floor(candles.length / tf.count) }, (_, i) => merged(candles.slice(i * tf.count, (i + 1) * tf.count)));
   }
   const localDate = localDates(timeZone);
   const groups = new Map<number, { candles: Candle[]; closesAt: number }>();
@@ -121,6 +123,11 @@ export function resample(candles: Candle[], tf: Timeframe, { timeZone, utcOffset
       const slot = Math.floor((candle.time - dayStart.get(day)!) / tf.seconds);
       key = day * 10_000 + slot;
       closesAt = dayStart.get(day)! + (slot + 1) * tf.seconds;
+    } else if (tf.unit === "d") {
+      // A market open every day counts its days from the epoch, which doesn't move however far back the history reaches.
+      const period = Math.floor(day / tf.count);
+      key = period;
+      closesAt = (period + 1) * tf.count * DAY - utcOffset;
     } else if (tf.unit === "w") {
       const period = Math.floor(Math.floor((local - FIRST_MONDAY) / WEEK) / tf.count);
       key = period;
@@ -137,7 +144,10 @@ export function resample(candles: Candle[], tf: Timeframe, { timeZone, utcOffset
     else groups.set(key, { candles: [candle], closesAt });
   }
   const list = [...groups.values()];
-  return list.filter((g, i) => i < list.length - 1 || g.closesAt <= now).map((g) => merged(g.candles));
+  // Where the history starts part way into a group of days, that candle would be short of days, and its start would
+  // move with how much history the source sent.
+  const partStart = tf.unit === "d" && list.length && list[0].candles.length < tf.count;
+  return list.filter((g, i) => (i || !partStart) && (i < list.length - 1 || g.closesAt <= now)).map((g) => merged(g.candles));
 }
 
 async function request(url: string): Promise<Response> {
@@ -315,13 +325,24 @@ async function cryptoSeries(symbol: string, tf: Timeframe, now: number): Promise
   // BTCUSD means BTC, but TUSD and GUSD are coins: one letter and USD is never a coin priced in dollars.
   const dollar = text.match(/^(.{2,})USD$/)?.[1];
   const pairs = stable ? [text] : dollar ? [`${text}USDT`, `${dollar}USDT`] : [`${text}USDT`, text];
+  // An outage, a rate limit or a region block on one venue says nothing about the next, so each is tried in turn. A venue
+  // that failed is left at its first failure: its other pairs would only hit the same wall.
+  let failure: unknown;
   for (const venue of ["spot", "futures"] as const) {
-    for (const pair of pairs) {
-      const series = await binanceSeries(venue, pair, tf, now);
-      if (series) return series;
+    try {
+      for (const pair of pairs) {
+        const series = await binanceSeries(venue, pair, tf, now);
+        if (series) return series;
+      }
+    } catch (error) {
+      failure ??= error;
     }
   }
-  return yahooSeries(`${stable ?? dollar ?? text}-USD`, tf, now, text);
+  try {
+    return await yahooSeries(`${stable ?? dollar ?? text}-USD`, tf, now, text);
+  } catch (error) {
+    throw failure ?? error; // Binance's problem explains more than Yahoo not knowing the coin
+  }
 }
 
 /** Yahoo has no spot gold. Binance's XAUUSDT follows it closely but is young, so long timeframes read COMEX futures. */

@@ -303,8 +303,36 @@ describe("building timeframes", () => {
     assert.deepEqual(resample(days, parseTimeframe("1mo"), newYork).map((c) => c.close), [1, 4]);
   });
 
-  it("groups trading days from the newest, so every candle is whole", () => {
-    assert.deepEqual(resample(days(5), parseTimeframe("2d"), utc(OLD + 10 * DAY)).map((c) => c.close), [102, 104]);
+  it("groups trading days from the oldest, leaving out a group still short of its days", () => {
+    assert.deepEqual(resample(days(5), parseTimeframe("2d"), jakarta(OLD + 10 * DAY)).map((c) => c.close), [101, 103]);
+    assert.deepEqual(resample(days(6), parseTimeframe("2d"), jakarta(OLD + 10 * DAY)).map((c) => c.close), [101, 103, 105]);
+  });
+
+  it("keeps every multi-day candle as it was when a new day arrives", () => {
+    for (const clock of [jakarta, utc]) {
+      for (const count of ["2d", "3d"]) {
+        const before = resample(days(200), parseTimeframe(count), clock(OLD + 200 * DAY));
+        for (const extra of [1, 2, 3]) {
+          const after = resample(days(200 + extra), parseTimeframe(count), clock(OLD + (200 + extra) * DAY));
+          assert.deepEqual(after.slice(0, before.length), before, `${count} after ${extra} more days`);
+        }
+      }
+    }
+  });
+
+  it("counts a market open every day in calendar days, so a shorter history doesn't move the groups", () => {
+    const full = resample(days(100), parseTimeframe("3d"), utc(OLD + 200 * DAY));
+    const later = resample(days(100).slice(1), parseTimeframe("3d"), utc(OLD + 200 * DAY));
+    const shorter = resample(days(100).slice(2), parseTimeframe("3d"), utc(OLD + 200 * DAY));
+    assert.ok(later.every((c) => full.some((same) => same.time === c.time && same.close === c.close && same.open === c.open)));
+    assert.ok(shorter.every((c) => full.some((same) => same.time === c.time && same.close === c.close && same.open === c.open)));
+    assert.ok([full, later, shorter].every((list) => list.every((c, i) => !i || c.time - list[i - 1].time === 3 * DAY)), "no group short of its days");
+  });
+
+  it("leaves out the calendar group still forming", () => {
+    const now = OLD + 10 * DAY - 60; // the tenth day hasn't finished
+    const built = resample(days(10), parseTimeframe("2d"), utc(now));
+    assert.ok(built.every((c) => c.time + 2 * DAY <= now));
   });
 });
 
@@ -406,7 +434,7 @@ describe("market data", () => {
     market = () => Response.json(asked.map((c) => kline(c, DAY)));
     const series = await loadSeries("crypto", "BTC", parseTimeframe("14d"), OLD + 400 * DAY);
     assert.equal(requests[0].searchParams.get("interval"), "1d");
-    assert.equal(series.candles.length, 21);
+    assert.equal(series.candles.length, 22); // fortnights from the epoch: the first, part-way in, is left out, the last has closed
     assert.equal(series.candles[1].time - series.candles[0].time, 14 * DAY);
   });
 
@@ -487,6 +515,26 @@ describe("market data", () => {
     const daily = await loadSeries("gold", undefined, parseTimeframe("1d"), OLD + 100 * DAY);
     assert.match(decodeURIComponent(requests.at(-1)!.pathname), /GC=F$/);
     assert.equal(daily.kind, "gold");
+  });
+
+  it("tries the next place for a coin when Binance is down, blocked or limiting", async () => {
+    for (const status of [503, 451, 429]) {
+      requests = [];
+      market = (url) => (url.hostname.includes("binance") ? new Response("", { status }) : yahoo(days(70), { instrumentType: "CRYPTOCURRENCY" }));
+      const series = await loadSeries("crypto", "BTC", parseTimeframe("1d"), OLD + 100 * DAY);
+      assert.equal(series.source, "Yahoo Finance (may be delayed)", `after ${status}`);
+      assert.deepEqual(requests.map((url) => url.hostname), ["api.binance.com", "fapi.binance.com", "query1.finance.yahoo.com"], "one try per venue");
+    }
+  });
+
+  it("uses Binance futures when only spot is down", async () => {
+    market = (url) => (url.hostname === "api.binance.com" ? new Response("", { status: 503 }) : Response.json(days(70).map((c) => kline(c, DAY))));
+    assert.equal((await loadSeries("crypto", "BTC", parseTimeframe("1d"), OLD + 100 * DAY)).source, "Binance futures");
+  });
+
+  it("reports Binance's error when Yahoo can't help either", async () => {
+    market = (url) => (url.hostname.includes("binance") ? new Response("", { status: 503 }) : undefined);
+    await assert.rejects(loadSeries("crypto", "BTC", parseTimeframe("1d"), OLD + 100 * DAY), /HTTP 503/);
   });
 
   it("treats XAUUSD asked as forex as gold, and survives Binance being down", async () => {

@@ -414,7 +414,8 @@ trend, a price range, entry, stop and targets) and explains it. Follow-up questi
 - **Numbers come from code, not from Claude.** `src/market/` fetches real closed candles, computes everything, and
   Claude only explains the result. Candles are free and need no key: Yahoo for stocks, forex and daily gold, Binance for
   crypto and intraday gold. Yahoo's feed is unofficial, so it can stop working or limit the server for a while. Crypto and
-  intraday gold keep working if it does.
+  intraday gold keep working if it does, and if Binance is down, blocked or limiting, crypto tries Binance futures and
+  then Yahoo, and intraday gold reads COMEX futures.
 - **It doesn't predict direction.** Tested on 32 instruments after costs, classic technical rules didn't beat random
   entries on any timeframe, and shorter timeframes lost more. What did hold was the price range: its 80% band was right
   78-80% of the time. So Friday never promises accuracy.
@@ -431,6 +432,8 @@ trend, a price range, entry, stop and targets) and explains it. Follow-up questi
   candles), which Friday shows rather than hides.
 - **Indonesian stocks** use IDX price steps and lots, and a falling stock reads "avoid", because retail traders can't
   short them.
+- **2-day and 3-day candles** count from a fixed start, so a new day only adds to the newest candle instead of
+  regrouping every one.
 
 It is off the website and the catalog (`pending` in `feature-map.json`) until the OJK rules on recommending securities
 are checked: POJK 6/2026 requires an investment adviser license for that. Friday tells people it isn't a licensed

@@ -37,6 +37,10 @@ Gratis, tanpa API key, dan sudah dites dari server produksi sebagai user `friday
 - Pakai `period1` dan `period2`, karena `range=max` diam-diam menurunkan data ke bulanan.
 - Candle yang belum tutup selalu dibuang. Harga terkini dilaporkan terpisah.
 - Yahoo tidak resmi: kalau 429, tool memberi pesan jelas dan tidak mencoba mengakali.
+- Crypto pindah ke venue berikutnya, lalu Yahoo, kalau Binance gangguan, diblokir, atau membatasi (503, 451, 429, jaringan),
+  bukan hanya kalau pasangannya tidak terdaftar. Error pertama yang dilaporkan kalau semuanya gagal.
+- Candle 2D dan 3D dihitung dari titik awal tetap: hari bursa dari candle tertua di riwayat penuh Yahoo, pasar yang buka
+  tiap hari dari kalender sejak epoch. Grup terakhir yang belum lengkap dibuang, jadi hari baru tidak menggeser grup lain.
 
 ## Unit
 
