@@ -397,15 +397,19 @@ Then, in that private chat only:
 - **Ask about training**: what they did last week, an exercise's history with best weight and estimated 1RM, a
   monthly recap with sets per muscle, or what to lift next.
 - **Train together**: "ajak Sarah dan Budi workout bareng" (in a private chat or a WhatsApp group) invites other
-  Friday contacts. Each gets a private invite saying who can log for them, who will see it and that it goes into their
-  Hevy at the end, and answers `ikut` or `gak ikut` (anyone without Hevy is asked to `/hevy` first). Once everyone has joined, any member can log sets
+  Friday contacts. Each gets a private invite saying that everyone in the session (those invited now and whoever the
+  host invites later) can log for them and see their log, who else will see it, and that it goes into their Hevy at
+  the end. Within 2 hours they answer `ikut` or `gak ikut` (also `join`, `skip`, `absen`), which Friday's code handles
+  without Claude; any other reply ("bisa", "gas") goes to Claude, which can answer the invite for them. Anyone without
+  Hevy is asked to `/hevy` first. Once everyone has joined, any member can log sets
   for any member, from the group the session started in or their own private chat ("Sarah squat 40 kg 3x10, aku
   60 kg 3x8"). Each exercise is matched against that member's own Hevy, and Friday asks when a name could be several.
-  Someone whose sets are logged from another chat gets a private note. The host can invite more people, drop someone
-  who isn't coming (which starts it for the rest) or cancel. "Selesai" saves each member's workout into their own Hevy
-  and sends them what was saved. If one can't be saved (Hevy unreachable, say), that
-  member is told and can ask Friday to save it again within a day. A workout at the same time already in their Hevy
-  gets the same warning as above.
+  Someone whose sets are logged from another chat gets a private note. The host can invite more people (each member
+  is told privately when someone joins a running session), drop someone who isn't coming (which starts it for the
+  rest) or cancel. "Selesai" saves each member's workout into their own Hevy and sends them what was saved. A session
+  with nothing logged for 8 hours is finished the same way, as of its last set (or cancelled, if it never started). If
+  one can't be saved (Hevy unreachable, say), that member is told and can ask Friday to save it again within a day. A
+  workout at the same time already in their Hevy gets the same warning as above.
 
 Everything runs straight away, without confirmation codes. After each change Friday sends a summary built by its
 code from what was saved (times in the person's timezone, every set, new exercises marked ✨, private or public), so

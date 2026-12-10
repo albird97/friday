@@ -12,7 +12,8 @@ import type { ChatContext, Outbox } from "./types.js";
 // "ikut" in their own private chat, after being told who can log for them, who will see it, and that it all goes into
 // their Hevy at the end. Once everyone has joined, any member can log sets for any member, from their private chat or
 // the WhatsApp group the session started in. Sets are kept here while it runs; when it ends, each member's workout is
-// saved into their own Hevy (as hevy_log_workout would) and they're sent what was saved.
+// saved into their own Hevy (as hevy_log_workout would) and they're sent what was saved. One left idle for IDLE_HOURS
+// is ended by sweepIdleGroupWorkouts, from the periodic job, so logged sets are never stranded.
 
 const INVITE_HOURS = 2;
 const IDLE_HOURS = 8;
@@ -60,11 +61,27 @@ function sessionHere(chat: ChatContext): Session | undefined {
   return s && (!chat.isGroup || chat.chatId === s.chat_id) ? s : undefined;
 }
 
-/** A session this person finished lately, so they can have their workout saved again if it didn't go in. */
+/**
+ * A session this person finished lately, so they can have their workout saved again if it didn't go in. Counted from
+ * when it was ended (updated_at), not its finish time: one ended for being idle finished hours before that.
+ */
 function recentlyFinished(number: string): Session | undefined {
   return db
-    .prepare("SELECT w.* FROM group_workouts w JOIN group_workout_members m ON m.workout_id = w.id WHERE m.number = ? AND m.status = 'joined' AND w.status = 'finished' AND w.finished_at > ? ORDER BY w.id DESC LIMIT 1")
+    .prepare("SELECT w.* FROM group_workouts w JOIN group_workout_members m ON m.workout_id = w.id WHERE m.number = ? AND m.status = 'joined' AND w.status = 'finished' AND w.updated_at > ? ORDER BY w.id DESC LIMIT 1")
     .get(number, Date.now() - RESEND_HOURS * HOUR) as Session | undefined;
+}
+
+/** A session of theirs that went idle before anyone ended it: still open, but untouched for IDLE_HOURS. */
+function idleSession(number: string): Session | undefined {
+  return db
+    .prepare("SELECT w.* FROM group_workouts w JOIN group_workout_members m ON m.workout_id = w.id WHERE m.number = ? AND m.status = 'joined' AND w.status IN ('inviting', 'active') AND w.updated_at <= ? ORDER BY w.id DESC LIMIT 1")
+    .get(number, Date.now() - IDLE_HOURS * HOUR) as Session | undefined;
+}
+
+/** The idle session someone can end from this chat: their private chat, or the WhatsApp group it started in. */
+function idleHere(chat: ChatContext): Session | undefined {
+  const s = idleSession(chat.sender.number);
+  return s && (!chat.isGroup || chat.chatId === s.chat_id) ? s : undefined;
 }
 
 /** Tells the members: in the WhatsApp group the session started in, or else each in their private chat. */
@@ -102,7 +119,9 @@ function inviteText(s: Session, host: string, others: string[], linked: boolean)
     `${host} mengajakmu workout bareng${where}: *${s.title}*.`,
     [
       "*Kalau ikut, selama sesi ini:*",
-      `- Sesama anggota (${others.join(", ")}) bisa mencatat set untukmu dan melihat catatanmu${s.chat_id ? `, dan catatannya terlihat oleh semua anggota grup *${s.chat_name}*` : ""}.`,
+      // The host can invite more people later, so this covers them too, and each new member is announced.
+      `- Semua yang ikut sesi ini bisa mencatat set untukmu dan melihat catatanmu: sekarang ${others.join(", ")}, dan siapa pun yang nanti diajak ${host} lalu ikut (kamu akan diberi tahu)${s.chat_id ? `. Catatannya juga terlihat oleh semua anggota grup *${s.chat_name}*` : ""}.`,
+      `- Kalau ${IDLE_HOURS} jam tidak ada catatan baru, sesi saya selesaikan sendiri.`,
       "- Saat sesi selesai, workout-mu langsung disimpan ke Hevy-mu, dan kamu dapat ringkasannya.",
     ].join("\n"),
     ...(linked ? [] : ["Kamu perlu Hevy dulu: kirim /hevy untuk menghubungkannya."]),
@@ -140,8 +159,10 @@ async function startIfReady(id: number, outbox: Outbox): Promise<void> {
   await announce(s, `💪 Semua sudah ikut: ${names(joined)}. *${s.title}* dimulai!\nCatat set siapa saja ke saya, misalnya: "${example.name} squat 40 kg 3x10, aku 60 kg 3x8". Kalau sudah, bilang "selesai".`, outbox);
 }
 
-// Short replies to an invite. A message counts only while an invite is open, and only if it's nothing but these words.
-const JOIN = new Set(["ikut", "ikutan", "join", "gas", "ayo", "yuk", "bisa"]);
+// Short replies to an invite. A message counts only while an invite is open, and only if it's nothing but an explicit
+// answer: "ikut" or "join" (with words like "ya" or "oke"), a negation of one, "skip" or "absen". Words like "bisa",
+// "gas" or "ayo" answer too many other questions, so those reach Claude, which can answer with group_workout_answer.
+const JOIN = new Set(["ikut", "ikutan", "join"]);
 const YES = new Set(["ya", "iya", "yes", "ok", "oke", "okay", "siap", "aku", "saya"]);
 const NO = new Set(["tidak", "nggak", "ngga", "enggak", "engga", "gak", "ga", "gk", "tdk", "ndak", "no"]);
 
@@ -154,76 +175,88 @@ export function inviteAnswer(text: string): "join" | "decline" | undefined {
   return undefined;
 }
 
+/** The invite this person can still answer: sent within INVITE_HOURS, for a session that's still live. */
+function openInvite(number: string, statuses: Member["status"][] = ["invited"]): { s: Session; m: Member } | undefined {
+  const rows = db
+    .prepare(`SELECT * FROM group_workout_members WHERE number = ? AND status IN (${statuses.map(() => "?").join(", ")}) AND invited_at > ? ORDER BY invited_at DESC`)
+    .all(number, ...statuses, Date.now() - INVITE_HOURS * HOUR) as Member[];
+  for (const m of rows) {
+    const s = sessionById(m.workout_id);
+    if (s && live(s)) return { s, m };
+  }
+  return undefined;
+}
+
 /**
  * Handles "ikut" or "gak ikut" from someone with an open group workout invite, in their private chat. True when the
- * message was that (handled here, never shown to Claude).
+ * message was that (handled here, never shown to Claude). Once the invite has expired or the session has ended, the
+ * message goes to Claude like any other.
  */
 export async function answerGroupInvite(chat: ChatContext, text: string, outbox: Outbox): Promise<boolean> {
   if (!hevyEnabled || chat.isGroup || !chat.sender.isContact) return false;
   const answer = inviteAnswer(text);
   if (!answer) return false;
-  const m = db
-    .prepare("SELECT * FROM group_workout_members WHERE number = ? AND status IN ('invited', 'left') AND invited_at > ? ORDER BY invited_at DESC LIMIT 1")
-    .get(chat.sender.number, Date.now() - RESEND_HOURS * HOUR) as Member | undefined;
-  if (!m) return false;
-  const s = sessionById(m.workout_id)!;
-  const reply = (t: string) => outbox.sendText(chat.chatId, t);
-  if (m.status === "left") {
+  const open = openInvite(chat.sender.number, ["invited", "left"]);
+  if (!open) return false;
+  if (open.m.status === "left") {
     if (answer === "decline") return false; // nothing to answer
-    await reply(`Kamu tidak lagi diajak di *${s.title}*, jadi tidak ada yang berubah.`);
+    await outbox.sendText(chat.chatId, `Kamu tidak lagi diajak di *${open.s.title}*, jadi tidak ada yang berubah.`);
     return true;
   }
-  if (!live(s)) {
-    await reply("Workout bareng itu sudah selesai atau dibatalkan.");
-    return true;
-  }
+  await respond(chat, open.s, open.m, answer, outbox);
+  return true;
+}
+
+/** Tells everyone already in it that someone joined: in the session's group, and each member privately. */
+async function announceJoin(s: Session, m: Member, outbox: Outbox, waiting: Member[]): Promise<void> {
+  const text = `👋 ${m.name} ikut *${s.title}*.${waiting.length ? ` Menunggu: ${names(waiting)}.` : ""}`;
+  if (s.status !== "active") return announce(s, text, outbox, m.number);
+  // Once it's running, a new member can log for the others and read what they did, so each hears of it directly.
+  const full = `${text} Mulai sekarang ${m.name} bisa mencatat set untukmu dan melihat catatanmu di sesi ini.`;
+  if (s.chat_id) await outbox.sendText(s.chat_id, text);
+  for (const x of membersOf(s.id)) if (x.status === "joined" && x.number !== m.number) await outbox.sendText(outbox.chatIdFor(x.number), full).catch(() => {});
+}
+
+/** Joins or declines an open invite for the person in `chat`, and tells them and the others. Returns what they were sent. */
+async function respond(chat: ChatContext, s: Session, m: Member, answer: "join" | "decline", outbox: Outbox): Promise<string> {
+  const reply = async (t: string) => {
+    await outbox.sendText(chat.chatId, t);
+    return t;
+  };
   if (answer === "decline") {
     db.prepare("UPDATE group_workout_members SET status = 'left' WHERE workout_id = ? AND number = ?").run(s.id, m.number);
     touch(s.id);
-    await reply(`Oke, kamu tidak ikut *${s.title}*.`);
+    const said = await reply(`Oke, kamu tidak ikut *${s.title}*.`);
     await announce(s, `🙅 ${m.name} tidak ikut *${s.title}*.`, outbox, m.number);
     await startIfReady(s.id, outbox);
-    return true;
+    return said;
   }
-  if (Date.now() - m.invited_at > INVITE_HOURS * HOUR) {
-    await reply(`Ajakan itu sudah kedaluwarsa. Minta ${hostOf(s)} mengajakmu lagi.`);
-    return true;
-  }
-  if (!hevyAccount(chat.sender.number)) {
-    await reply("Hubungkan Hevy dulu: kirim /hevy, lalu balas *ikut* lagi.");
-    return true;
-  }
+  if (!hevyAccount(chat.sender.number)) return reply("Hubungkan Hevy dulu: kirim /hevy, lalu balas *ikut* lagi.");
   const other = joinedSession(chat.sender.number);
-  if (other && other.id !== s.id) {
-    await reply(`Kamu masih ikut workout bareng *${other.title}*. Selesaikan atau keluar dulu, lalu balas *ikut* lagi.`);
-    return true;
-  }
+  if (other && other.id !== s.id) return reply(`Kamu masih ikut workout bareng *${other.title}*. Selesaikan atau keluar dulu, lalu balas *ikut* lagi.`);
   db.prepare("UPDATE group_workout_members SET status = 'joined' WHERE workout_id = ? AND number = ?").run(s.id, m.number);
   touch(s.id);
   const waiting = membersOf(s.id).filter((x) => x.status === "invited");
   const where = s.chat_id ? ` di sini atau di grup *${s.chat_name}*` : " di sini";
-  if (s.status === "active") {
-    await reply(`✅ Kamu ikut *${s.title}*, yang sedang berjalan. Catat set-mu${where}.`);
-    await announce(s, `👋 ${m.name} ikut *${s.title}*.`, outbox, m.number);
-  } else if (waiting.length) {
-    await reply(`✅ Kamu ikut *${s.title}*. Menunggu: ${names(waiting)}.`);
-    await announce(s, `👋 ${m.name} ikut *${s.title}*. Menunggu: ${names(waiting)}.`, outbox, m.number);
-  } else if (s.chat_id) {
-    await reply(`✅ Kamu ikut *${s.title}*. Catat set-mu${where}.`); // the start is announced in the group, not here
-  }
+  let said = "";
+  if (s.status === "active") said = await reply(`✅ Kamu ikut *${s.title}*, yang sedang berjalan. Catat set-mu${where}.`);
+  else if (waiting.length) said = await reply(`✅ Kamu ikut *${s.title}*. Menunggu: ${names(waiting)}.`);
+  else if (s.chat_id) said = await reply(`✅ Kamu ikut *${s.title}*. Catat set-mu${where}.`); // the start is announced in the group, not here
+  if (s.status === "active" || waiting.length) await announceJoin(s, m, outbox, waiting);
   await startIfReady(s.id, outbox);
-  return true;
+  return said || `(nothing on its own: their joining started "${s.title}", which everyone was told)`;
 }
 
 // --- Finishing -----------------------------------------------------------------------------------------------------
 
-/** Saves one member's workout from the session into their own Hevy, and tells them. */
-async function saveFor(s: Session, m: Member, outbox: Outbox): Promise<string> {
+/** Saves one member's workout from the session into their own Hevy, and tells them; `why` heads the message. */
+async function saveFor(s: Session, m: Member, outbox: Outbox, why = ""): Promise<string> {
   if (m.saved) return `${m.name}: already in their Hevy`;
   const draft = draftOf(m);
   const chatId = outbox.chatIdFor(m.number);
+  const head = why ? `${why}\n` : "";
   if (draft.length === 0) {
-    await outbox.sendText(chatId, `🏁 *${s.title}* selesai. Tidak ada set yang tercatat untukmu, jadi Hevy-mu tidak berubah.`);
+    await outbox.sendText(chatId, `${head}🏁 *${s.title}* selesai. Tidak ada set yang tercatat untukmu, jadi Hevy-mu tidak berubah.`);
     return `${m.name}: nothing logged`;
   }
   const others = membersOf(s.id).filter((x) => x.status === "joined" && x.number !== m.number).map((x) => x.name);
@@ -236,14 +269,63 @@ async function saveFor(s: Session, m: Member, outbox: Outbox): Promise<string> {
     exercises: draft.map((d) => ({ ...(d.exercise_template_id ? { exercise_template_id: d.exercise_template_id } : { new_exercise: d.new_exercise }), sets: d.sets })),
   };
   try {
-    await saveWorkout({ number: m.number, chatId }, input, outbox, `🏁 *${s.title}* selesai!${others.length ? ` Workout bareng ${others.join(", ")}.` : ""}`);
+    await saveWorkout({ number: m.number, chatId }, input, outbox, `${head}🏁 *${s.title}* selesai!${others.length ? ` Workout bareng ${others.join(", ")}.` : ""}`);
     db.prepare("UPDATE group_workout_members SET saved = 1 WHERE workout_id = ? AND number = ?").run(s.id, m.number);
     return `${m.name}: saved in their Hevy`;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    await outbox.sendText(chatId, `🏁 *${s.title}* selesai, tapi workout-mu belum tersimpan ke Hevy (${reason}). Bilang "simpan workout bareng tadi" untuk mencoba lagi.`).catch(() => {});
+    await outbox.sendText(chatId, `${head}🏁 *${s.title}* selesai, tapi workout-mu belum tersimpan ke Hevy (${reason}). Bilang "simpan workout bareng tadi" dalam ${RESEND_HOURS} jam untuk mencoba lagi.`).catch(() => {});
     return `${m.name}: not saved (${reason})`;
   }
+}
+
+/** Finishes an active session for everyone as of `finishedAt`, saving each member's workout. Undefined if it already ended. */
+async function finish(s: Session, finishedAt: number, outbox: Outbox, why = ""): Promise<string[] | undefined> {
+  // Claimed in one statement, so a finish and the idle sweep at the same moment can't both save.
+  const claimed = db.prepare("UPDATE group_workouts SET status = 'finished', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'active'").run(finishedAt, Date.now(), s.id);
+  if (claimed.changes === 0) return undefined;
+  const done = sessionById(s.id)!;
+  if (done.chat_id) {
+    const lead = why ? `${why} ` : "";
+    await outbox.sendText(done.chat_id, `${lead}🏁 *${s.title}* selesai! Workout masing-masing saya simpan ke Hevy-nya, ringkasannya di chat pribadi.`).catch(() => {});
+  }
+  const results: string[] = [];
+  for (const m of membersOf(s.id).filter((x) => x.status === "joined")) results.push(await saveFor(done, m, outbox, why));
+  return results;
+}
+
+/**
+ * Ends a session nobody touched for IDLE_HOURS. One that had started is finished as of its last activity, saving each
+ * member's sets into their Hevy like group_workout_finish (or telling them privately why not); one still waiting for
+ * people is cancelled, as nothing could be logged in it yet. Undefined if it had already ended.
+ */
+async function endIdle(s: Session, outbox: Outbox): Promise<string | undefined> {
+  const why = `⏰ ${IDLE_HOURS} jam tidak ada catatan baru di *${s.title}*, jadi saya selesaikan.`;
+  if (s.status === "active") {
+    const results = await finish(s, s.updated_at, outbox, why);
+    return results && `Finished after ${IDLE_HOURS} idle hours: ${results.join("; ")}. Each member was sent their own summary privately.`;
+  }
+  const claimed = db.prepare("UPDATE group_workouts SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'inviting'").run(Date.now(), s.id);
+  if (claimed.changes === 0) return undefined;
+  await announce(s, `⏰ *${s.title}* batal: ${IDLE_HOURS} jam berlalu sebelum semua yang diajak menjawab. Belum ada set yang tercatat.`, outbox).catch(() => {});
+  return "It never started (not everyone answered), so it was cancelled; nothing had been logged.";
+}
+
+/**
+ * Ends every group workout left idle for IDLE_HOURS (see endIdle), so their sets reach Hevy. For the periodic job; it's
+ * safe to run as often as it likes. Returns how many it ended.
+ */
+export async function sweepIdleGroupWorkouts(outbox: Outbox): Promise<number> {
+  const idle = db.prepare("SELECT * FROM group_workouts WHERE status IN ('inviting', 'active') AND updated_at <= ?").all(Date.now() - IDLE_HOURS * HOUR) as Session[];
+  let ended = 0;
+  for (const s of idle) {
+    try {
+      if (await endIdle(s, outbox)) ended++;
+    } catch (err) {
+      console.error(`Couldn't end idle group workout #${s.id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+  return ended;
 }
 
 // --- The tools -----------------------------------------------------------------------------------------------------
@@ -330,7 +412,11 @@ const LIVE = [
         for (const set of item.sets) checkSet(set, type, title);
         return { ...(template ? { exercise_template_id: template.id } : { new_exercise: item.new_exercise }), title, type, sets: item.sets, by: [chat.sender.name] };
       });
-      const draft = replace ? [] : draftOf(target);
+      // Read again after the awaits above: another log for this member may have been saved meanwhile. From here to the
+      // write there's no await, so nothing can come between.
+      const current = db.prepare("SELECT * FROM group_workout_members WHERE workout_id = ? AND number = ?").get(s.id, target.number) as Member | undefined;
+      if (current?.status !== "joined") throw new Error(`${target.name} is no longer in this group workout.`);
+      const draft = replace ? [] : draftOf(current);
       for (const entry of added) {
         const same = draft.find((d) => (entry.exercise_template_id ? d.exercise_template_id === entry.exercise_template_id : !d.exercise_template_id && normalizeTitle(d.title) === normalizeTitle(entry.title)));
         if (!same) draft.push(entry);
@@ -401,6 +487,9 @@ const LIVE = [
     async run({ end }, { chat, outbox }) {
       const s = sessionHere(chat);
       if (!s) {
+        // One that went idle before anyone finished it is ended now, as the periodic sweep would.
+        const idle = idleHere(chat);
+        if (idle) return (await endIdle(idle, outbox)) ?? "It had just been ended; each member was told.";
         const past = !chat.isGroup && recentlyFinished(chat.sender.number);
         if (!past) throw new Error("They aren't in a group workout.");
         const me = membersOf(past.id).find((m) => m.number === chat.sender.number)!;
@@ -408,11 +497,8 @@ const LIVE = [
       }
       if (s.status !== "active") throw new Error(`It hasn't started: waiting for ${names(membersOf(s.id).filter((m) => m.status === "invited"))}. Remove them, or cancel.`);
       const finishedAt = Math.min(end ? fromLocal(end).getTime() : Date.now(), Date.now());
-      db.prepare("UPDATE group_workouts SET status = 'finished', finished_at = ?, updated_at = ? WHERE id = ?").run(finishedAt, Date.now(), s.id);
-      const done = sessionById(s.id)!;
-      if (done.chat_id) await outbox.sendText(done.chat_id, `🏁 *${s.title}* selesai! Workout masing-masing saya simpan ke Hevy-nya, ringkasannya di chat pribadi.`);
-      const results: string[] = [];
-      for (const m of membersOf(s.id).filter((x) => x.status === "joined")) results.push(await saveFor(done, m, outbox));
+      const results = await finish(s, finishedAt, outbox);
+      if (!results) return "It had just been ended; each member was told.";
       return `Finished. ${results.join("; ")}. Each member was sent their own summary privately.`;
     },
   }),
@@ -430,14 +516,32 @@ const LIVE = [
   }),
 ];
 
-const ALL = [START, ...LIVE];
+const ANSWER = tool({
+  name: "group_workout_answer",
+  description:
+    "Answer the group workout invite this person has open, for them: they're coming (join: true) or not. Only when they " +
+    "said so themselves in their own message. They and the others are told by Friday, so just confirm in one short line.",
+  schema: z.object({ join: z.boolean() }),
+  async run({ join }, { chat, outbox }) {
+    const open = chat.isGroup ? undefined : openInvite(chat.sender.number);
+    if (!open) throw new Error("They have no open group workout invite (it may have expired: the host can invite them again).");
+    const said = await respond(chat, open.s, open.m, join ? "join" : "decline", outbox);
+    return `Done. They were sent: "${said}" Don't repeat it.`;
+  },
+});
+
+const ALL = [START, ...LIVE, ANSWER];
 const FINISH = LIVE.find((t) => t.name === "group_workout_finish")!;
 
 function chosen(chat: ChatContext): Tool[] {
-  if (!hevyEnabled || !chat.sender.isContact || !hevyAccount(chat.sender.number)) return [];
-  if (sessionHere(chat)) return LIVE;
-  if (joinedSession(chat.sender.number)) return []; // in one that runs in another chat
-  return !chat.isGroup && recentlyFinished(chat.sender.number) ? [START, FINISH] : [START];
+  if (!hevyEnabled || !chat.sender.isContact) return [];
+  // An invite can be answered without Hevy (to say no, or to be told to link it first).
+  const answer = !chat.isGroup && openInvite(chat.sender.number) ? [ANSWER] : [];
+  if (!hevyAccount(chat.sender.number)) return answer;
+  if (sessionHere(chat)) return [...LIVE, ...answer];
+  if (joinedSession(chat.sender.number)) return answer; // in one that runs in another chat
+  const finishable = idleHere(chat) || (!chat.isGroup && recentlyFinished(chat.sender.number));
+  return [START, ...(finishable ? [FINISH] : []), ...answer];
 }
 
 function jsonSchema(schema: z.ZodObject) {
@@ -457,12 +561,18 @@ export async function runGroupWorkoutTool(name: string, input: unknown, chat: Ch
   return t.run(t.schema.parse(input), { chat, outbox });
 }
 
-/** A line for Claude while the sender is in a group workout reachable from this chat. */
+/** A line for Claude while the sender is in a group workout reachable from this chat, or has an invite to answer. */
 export function groupWorkoutNote(chat: ChatContext): string | undefined {
+  if (!hevyEnabled || !chat.sender.isContact) return undefined;
+  const invite = !chat.isGroup ? openInvite(chat.sender.number) : undefined;
+  const invited = invite
+    ? `[${hostOf(invite.s)} invited them to the group workout "${invite.s.title}"; the invite is open until ${formatDateTime(new Date(invite.m.invited_at + INVITE_HOURS * HOUR))}. If they say whether they're coming, answer it for them with group_workout_answer.]`
+    : undefined;
   const s = sessionHere(chat);
-  if (!s) return undefined;
+  if (!s) return invited;
   const members = membersOf(s.id).map((m) => `${m.name}${m.status === "invited" ? " (invited)" : ""}`);
-  return `[Group workout "${s.title}" is ${s.status === "active" ? "on" : "waiting for everyone to join"}: ${members.join(", ")}. Log sets for any member with group_workout_log.]`;
+  const note = `[Group workout "${s.title}" is ${s.status === "active" ? "on" : "waiting for everyone to join"}: ${members.join(", ")}. Log sets for any member with group_workout_log.]`;
+  return invited ? `${note}\n${invited}` : note;
 }
 
 /** Takes someone out of every group workout, e.g. when they stop being a contact. */
