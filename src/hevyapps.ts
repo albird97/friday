@@ -14,6 +14,9 @@ import type { ChatContext, Outbox } from "./types.js";
 
 const MAX_CHARS = 20_000;
 const LB = 0.45359237;
+// How many pages of 10 workouts a list (hevy_workouts) and a summary (hevy_stats) read at most.
+const WORKOUT_PAGES = 20;
+const STATS_PAGES = 40;
 const DAY = 86_400_000;
 
 const SET_TYPES = ["normal", "warmup", "failure", "dropset"] as const;
@@ -144,8 +147,11 @@ const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + DAY).
 const dayRange = (from?: string, to?: string) => ({ from: from ? fromLocal(from) : undefined, to: to ? fromLocal(nextDay(to)) : undefined });
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
 
-/** Pages through a Hevy list (10 per page at most), stopping where `enough` says or after `maxPages`. */
-async function pages<T>(number: string, path: string, key: string, maxPages: number, enough?: (page: T[], all: T[]) => boolean): Promise<T[]> {
+/**
+ * Pages through a Hevy list (10 per page at most), stopping where `enough` says or after `maxPages`. `cut` says it
+ * stopped at maxPages with more still in Hevy, so what's missing must not be read as "there is none".
+ */
+async function pages<T>(number: string, path: string, key: string, maxPages: number, enough?: (page: T[], all: T[]) => boolean): Promise<{ items: T[]; cut: boolean }> {
   const all: T[] = [];
   for (let page = 1; page <= maxPages; page++) {
     let body: Record<string, unknown> | undefined;
@@ -158,19 +164,28 @@ async function pages<T>(number: string, path: string, key: string, maxPages: num
     const items = (body?.[key] as T[] | undefined) ?? [];
     all.push(...items);
     const count = typeof body?.page_count === "number" ? body.page_count : undefined;
-    if (items.length === 0 || (count !== undefined ? page >= count : items.length < 10) || enough?.(items, all)) break;
+    if (items.length === 0 || (count !== undefined ? page >= count : items.length < 10) || enough?.(items, all)) return { items: all, cut: false };
   }
-  return all;
+  return { items: all, cut: all.length > 0 };
 }
 
-/** Workouts that started in [from, to), newest first. Hevy lists newest first, so paging stops once a page is all older. */
-async function workoutsBetween(number: string, from?: Date, to?: Date, limit = 10, maxPages = 20): Promise<Workout[]> {
+/**
+ * Workouts that started in [from, to), newest first. Hevy lists newest first, so paging stops once a page is all older.
+ * `searchedBack` is set when the page cap came first: the oldest start read, as far back as the search went.
+ */
+async function workoutsBetween(number: string, from?: Date, to?: Date, limit = 10, maxPages = 20): Promise<{ list: Workout[]; searchedBack?: Date }> {
   const inRange = (w: Workout) => (!from || Date.parse(w.start_time) >= from.getTime()) && (!to || Date.parse(w.start_time) < to.getTime());
-  const all = await pages<Workout>(number, "/workouts", "workouts", maxPages, (page, seen) =>
+  const { items, cut } = await pages<Workout>(number, "/workouts", "workouts", maxPages, (page, seen) =>
     from ? page.every((w) => Date.parse(w.start_time) < from.getTime()) : seen.filter(inRange).length >= limit,
   );
-  return all.filter(inRange).sort((a, b) => Date.parse(b.start_time) - Date.parse(a.start_time)).slice(0, limit);
+  const list = items.filter(inRange).sort((a, b) => Date.parse(b.start_time) - Date.parse(a.start_time)).slice(0, limit);
+  const oldest = Math.min(...items.map((w) => Date.parse(w.start_time)));
+  return cut && Number.isFinite(oldest) ? { list, searchedBack: new Date(oldest) } : { list };
 }
+
+/** What Claude is told when the search stopped before the period's start, so a gap isn't taken for no workouts. */
+const searchedText = (back: Date, count: number) =>
+  `Only the ${count} newest workouts were read, back to ${formatDateTime(back)}; anything older wasn't searched, so don't say there were none before that.`;
 
 function describeWorkout(w: Workout): string {
   const head = `- ${w.id} | ${formatDateTime(new Date(w.start_time))} (${span(Date.parse(w.end_time) - Date.parse(w.start_time), "en")}) | ${line(w.title ?? "(untitled)")}`;
@@ -402,7 +417,7 @@ function workoutTimes(start: string, end: string | undefined, minutes: number | 
 
 /** Another workout at the same time, which usually means it's already logged (in the app, or earlier here). */
 async function overlapping(number: string, start: string, end: string, except?: string): Promise<Workout | undefined> {
-  const recent = await workoutsBetween(number, new Date(Date.parse(start) - DAY), new Date(Date.parse(end) + DAY), 40, 15).catch(() => []);
+  const recent = await workoutsBetween(number, new Date(Date.parse(start) - DAY), new Date(Date.parse(end) + DAY), 40, 15).then((r) => r.list, () => []);
   return recent.find((w) => w.id !== except && Date.parse(w.start_time) < Date.parse(end) && Date.parse(w.end_time) > Date.parse(start));
 }
 
@@ -470,8 +485,10 @@ const READERS = [
     }),
     async read({ from, to, limit }, { number }) {
       const range = dayRange(from, to);
-      const list = await workoutsBetween(number, range.from, range.to, limit ?? (from ? 40 : 5));
-      return list.length ? clip(list.map(describeWorkout).join("\n")) : "No workouts in that period.";
+      const { list, searchedBack } = await workoutsBetween(number, range.from, range.to, limit ?? (from ? 40 : 5), WORKOUT_PAGES);
+      const depth = searchedBack ? searchedText(searchedBack, WORKOUT_PAGES * 10) : "";
+      if (!list.length) return depth ? `No workouts found in that period as far back as was searched. ${depth}` : "No workouts in that period.";
+      return clip([list.map(describeWorkout).join("\n"), depth].filter(Boolean).join("\n"));
     },
   }),
   reader({
@@ -564,7 +581,10 @@ const READERS = [
     description: "List this person's routines (saved plans they start in the app) and folders, optionally matching words in the title.",
     schema: z.object({ search: z.string().optional() }),
     async read({ search }, { number }) {
-      const [routines, folders] = await Promise.all([pages<Routine>(number, "/routines", "routines", 10), pages<Folder>(number, "/routine_folders", "routine_folders", 5)]);
+      const [routines, folders] = await Promise.all([
+        pages<Routine>(number, "/routines", "routines", 10).then((p) => p.items),
+        pages<Folder>(number, "/routine_folders", "routine_folders", 5).then((p) => p.items),
+      ]);
       const folderName = new Map(folders.map((f) => [f.id, f.title ?? String(f.id)]));
       const wanted = search ? routines.filter((r) => normalizeTitle(r.title ?? "").includes(normalizeTitle(search))) : routines;
       const rows = wanted.map(
@@ -598,7 +618,9 @@ const READERS = [
     description: "This person's body measurements in Hevy (weight, body fat, sizes), newest first.",
     schema: z.object({ from: day.optional(), to: day.optional() }),
     async read({ from, to }, { number }) {
-      const all = await pages<Measurement>(number, "/body_measurements", "body_measurements", 60);
+      const { items: all, cut } = await pages<Measurement>(number, "/body_measurements", "body_measurements", 60);
+      const oldest = all.map((m) => m.date).sort()[0];
+      const depth = cut && oldest ? `Only the 600 newest entries were read, back to ${oldest}; older ones weren't searched.` : "";
       const rows = all
         .filter((m) => (!from || m.date >= from) && (!to || m.date <= to))
         .sort((a, b) => b.date.localeCompare(a.date))
@@ -607,7 +629,8 @@ const READERS = [
           const values = MEASURE_KEYS.filter((k) => typeof m[MEASURES[k][0]] === "number").map((k) => `${k.replace(/_(kg|cm|percent)$/, "")} ${m[MEASURES[k][0]]}${MEASURES[k][2] === "%" ? "%" : ` ${MEASURES[k][2]}`}`);
           return `- ${m.date}: ${values.join(", ")}`;
         });
-      return rows.length ? rows.join("\n") : "No body measurements in that period.";
+      if (!rows.length) return depth ? `No body measurements found in that period as far back as was searched. ${depth}` : "No body measurements in that period.";
+      return [...rows, depth].filter(Boolean).join("\n");
     },
   }),
   reader({
@@ -617,12 +640,16 @@ const READERS = [
     async read({ from, to }, { number }) {
       const last = to ?? localDay();
       const range = dayRange(from, last);
-      const [workouts, catalog, count] = await Promise.all([
-        workoutsBetween(number, range.from, range.to, 400, 40),
+      const [{ list: workouts, searchedBack }, catalog, count] = await Promise.all([
+        workoutsBetween(number, range.from, range.to, 400, STATS_PAGES),
         exerciseCatalog(number),
         hevy<{ workout_count?: number }>(number, "/workouts/count").catch(() => undefined),
       ]);
-      if (workouts.length === 0) return `No workouts between ${from} and ${last}.${count?.workout_count ? ` (${count.workout_count} workouts in Hevy overall.)` : ""}`;
+      const depth = searchedBack ? searchedText(searchedBack, STATS_PAGES * 10) : "";
+      if (workouts.length === 0) {
+        if (depth) return `No workouts found between ${from} and ${last} as far back as was searched. ${depth}`;
+        return `No workouts between ${from} and ${last}.${count?.workout_count ? ` (${count.workout_count} workouts in Hevy overall.)` : ""}`;
+      }
       const muscleOf = new Map(catalog.map((t) => [t.id, t.primary_muscle_group ?? "other"]));
       const weeks = Math.max(1, (range.to!.getTime() - range.from!.getTime()) / (7 * DAY));
       let seconds = 0;
@@ -661,6 +688,7 @@ const READERS = [
           `Working sets per primary muscle: ${[...perMuscle.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`).join(", ")}`,
           `Most done: ${top.map(([name, e]) => `${name} ${e.sets} sets${e.best ? ` (heaviest ${setText(e.best, "en")})` : ""}`).join("; ")}`,
           `Last workout ${days.at(-1)} (${sinceLast} days ago)${gaps.length ? `, longest break ${Math.max(...gaps)} days` : ""}.${count?.workout_count ? ` ${count.workout_count} workouts in Hevy overall.` : ""}`,
+          ...(depth ? [`These figures cover only part of the period. ${depth}`] : []),
         ].join("\n"),
       );
     },
@@ -824,7 +852,7 @@ const WRITERS = [
       if (input.folder_id !== undefined && input.new_folder) throw new Error("Give folder_id or new_folder, not both.");
       let folder: RoutinesPlan["folder"] = null;
       if (input.folder_id !== undefined || input.new_folder) {
-        const folders = await pages<Folder>(number, "/routine_folders", "routine_folders", 5);
+        const folders = (await pages<Folder>(number, "/routine_folders", "routine_folders", 5)).items;
         const found = input.folder_id !== undefined ? folders.find((f) => f.id === input.folder_id) : folders.find((f) => normalizeTitle(f.title ?? "") === normalizeTitle(input.new_folder!));
         if (input.folder_id !== undefined && !found) throw new Error(`There's no folder ${input.folder_id}. Use hevy_routines to see their folders.`);
         folder = found ? { id: found.id, create: null, title: found.title ?? String(found.id) } : { id: null, create: line(input.new_folder!), title: line(input.new_folder!) };

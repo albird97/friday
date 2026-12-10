@@ -375,6 +375,22 @@ describe("reading progress", () => {
     assert.match(history.content, /Estimated 1RM went from 93\.33 to 99\.17 kg/);
   });
 
+  it("says how far back it searched when a period is older than the pages it reads", async () => {
+    await link(WIFE, KEYS.sarah);
+    // 250 workouts, one a day back from 2026-12-01: more than the 200 newest a list reads.
+    for (let i = 0; i < 250; i++) {
+      const start = Date.parse("2026-12-01T00:00:00Z") - i * 86_400_000;
+      hevyFake.accounts[KEYS.sarah].workouts.push({ id: `d${i}`, title: `Day ${i}`, start_time: new Date(start).toISOString(), end_time: new Date(start + 3_600_000).toISOString(), exercises: [] });
+    }
+    const old = await tool(chatOf(WIFE), "hevy_workouts", { from: "2026-01-01", to: "2026-02-28" });
+    assert.doesNotMatch(old.content, /^No workouts in that period/);
+    assert.match(old.content, /^No workouts found in that period as far back as was searched\. Only the 200 newest workouts were read, back to .*2026/);
+    assert.match(old.content, /don't say there were none before that/);
+
+    const recent = await tool(chatOf(WIFE), "hevy_workouts", { from: "2026-11-01" });
+    assert.doesNotMatch(recent.content, /Only the/, "a period inside what was read needs no warning");
+  });
+
   it("keeps Hevy data out of the server logs", async () => {
     await link(WIFE, KEYS.sarah);
     hevyFake.accounts[KEYS.sarah].workouts.push({ id: "secret", title: "Rahasia Leg Day", start_time: "2026-10-20T00:00:00Z", end_time: "2026-10-20T01:00:00Z", exercises: [] });

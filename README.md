@@ -412,7 +412,7 @@ Then, in that private chat only:
   workout at the same time already in their Hevy gets the same warning as above.
 
 Everything runs straight away, without confirmation codes. After each change Friday sends a summary built by its
-code from what was saved (times in the person's timezone, every set, new exercises marked ✨, private or public), so
+code from what was saved (times in Friday's timezone, `TIMEZONE`, every set, new exercises marked ✨, private or public), so
 a misread photo shows at once and can be fixed by asking. Because Hevy's API can't delete, the summary warns when
 another workout is already in Hevy at the same time (one copy is then deleted in the app), and an edit of a workout
 whose privacy Hevy doesn't reveal makes it private and says so. New workouts are private unless the person asks
