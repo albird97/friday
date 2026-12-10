@@ -5,7 +5,7 @@ import { beforeEach, describe, it } from "node:test";
 import { handleIncoming, type Incoming } from "../src/bot.js";
 import { db } from "../src/db.js";
 import { checkQuery, formatRows } from "../src/onehub.js";
-import { clearPanelConfirmations } from "../src/onehubpanel.js";
+import { clearConfirmations } from "../src/confirm.js";
 import { runTool } from "../src/tools.js";
 import type { Outbox } from "../src/types.js";
 
@@ -85,7 +85,7 @@ beforeEach(() => {
   files = [];
   onehubCalls.length = 0;
   executeFails = false;
-  clearPanelConfirmations();
+  clearConfirmations();
 });
 
 describe("onehub access", () => {

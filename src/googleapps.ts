@@ -6,6 +6,7 @@ import { db } from "./db.js";
 import { clip as cutText } from "./format.js";
 import { google, googleAccount, googleAllowed, SCOPES, type Scope } from "./google.js";
 import { loadImage } from "./images.js";
+import type { TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // What Friday can do in someone's own Google apps. Everything runs straight away, without a confirmation code. A tool
@@ -500,7 +501,7 @@ export function googleTools(chat: ChatContext): BetaToolUnion[] {
 }
 
 /** Runs a google_* tool. Returns undefined if `name` isn't one. */
-export async function runGoogleTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox): Promise<string | undefined> {
+export async function runGoogleTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox, _turn?: TurnInfo): Promise<string | undefined> {
   if (!name.startsWith("google_")) return undefined;
   if (!googleAllowed(chat)) throw new Error("Google isn't available in this chat. It works in the person's private chat.");
   const tool = APPS.find((t) => t.name === name);

@@ -20,6 +20,7 @@ import { aiFallbackStats, recordFallback, recordTool, recordTurn, type Outcome }
 import { buildSystemPrompt, systemBlocks } from "./prompt.js";
 import { isStale, loadSession, recapWithTools, saveSession, type Session } from "./session.js";
 import { runTool, toolsFor } from "./tools.js";
+import { newTurn, readsOutside, type TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox, ProgressHandle } from "./types.js";
 import { recordUsage, type Person } from "./usage.js";
 
@@ -57,6 +58,11 @@ export type Conversation = {
   maxBudgetUsd?: number;
   /** Optional notification when a tool starts running (used for live progress indicators on slow turns). */
   onToolStart?: (toolName: string) => void;
+  /**
+   * Claude used one of the provider's own tools, which don't go through `runTool`: the API's server-side web search and
+   * fetch, or Claude Code's WebSearch and WebFetch. Called before any later tool of the turn runs.
+   */
+  onBuiltInTool?: (toolName: string) => void;
 };
 
 /**
@@ -117,6 +123,8 @@ async function runTurn(session: Session, conv: Conversation): Promise<boolean> {
     }
 
     session.messages.push({ role: "assistant", content: echoable(response.content) });
+    // The API already ran its own tools within this response, so they come before any tool run below.
+    for (const block of response.content) if (block.type === "server_tool_use") conv.onBuiltInTool?.(block.name);
 
     const raw = response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     const text = raw.trim() === SKIP ? "" : toWhatsApp(raw);
@@ -312,8 +320,17 @@ function progressLabel(toolName: string): string {
   return "⏳ Sebentar ya, sedang memproses…";
 }
 
-/** Answers one incoming message in `chat`. `content` is the user's turn (text, images, documents). */
-export async function respond(chat: ChatContext, content: BetaContentBlockParam[], outbox: Outbox, opts?: { maxBudgetUsd?: number }): Promise<void> {
+/**
+ * Answers one incoming message in `chat`. `content` is the user's turn (text, images, documents); `opts.turn` is what
+ * the person typed and whether outsiders' text is already in it (without it, the person typed nothing).
+ */
+export async function respond(
+  chat: ChatContext,
+  content: BetaContentBlockParam[],
+  outbox: Outbox,
+  opts?: { maxBudgetUsd?: number; turn?: TurnInfo },
+): Promise<void> {
+  const turn = opts?.turn ?? newTurn("");
   const maxBudgetUsd = opts?.maxBudgetUsd ?? (chat.isGroup && !chat.sender.isContact && config.FRIDAY_MAX_TASK_USD > 0 ? config.FRIDAY_MAX_TASK_USD : config.FRIDAY_MAX_TURN_USD);
   let progressTimer: ReturnType<typeof setTimeout> | undefined;
   let progressPromise: Promise<ProgressHandle | undefined> | undefined;
@@ -379,11 +396,14 @@ export async function respond(chat: ChatContext, content: BetaContentBlockParam[
           return buildSystemPrompt(chat, memoriesFor(owners), previous ? recapWithTools(previous) : "", summary);
         },
         tools: await toolsFor(chat),
-        runTool: (name, input) => runTool(name, input, { chat, outbox }),
+        runTool: (name, input) => runTool(name, input, { chat, outbox, turn }),
         say: (text) => deliverText(text, false),
         typing: () => outbox.typing(chat.chatId),
         problem: (text) => deliverText(text, true),
         onToolStart,
+        onBuiltInTool: (name) => {
+          if (readsOutside(name)) turn.readOutside = true;
+        },
         ...(maxBudgetUsd > 0 && { maxBudgetUsd }),
       },
       content,

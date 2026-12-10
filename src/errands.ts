@@ -6,6 +6,7 @@ import { contactByNumber } from "./contacts.js";
 import { db } from "./db.js";
 import { chunk, clip } from "./format.js";
 import { nowStamp } from "./time.js";
+import type { TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // Errands: Friday messages someone who isn't a contact (a restaurant, a shop) for one of the people in ERRAND_USERS,
@@ -260,7 +261,7 @@ export function errandTools(chat: ChatContext): BetaToolUnion[] {
 }
 
 /** Runs a main-chat errand tool. Returns undefined if `name` isn't one. */
-export async function runErrandTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox): Promise<string | undefined> {
+export async function runErrandTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox, _turn?: TurnInfo): Promise<string | undefined> {
   if (!MAIN_TOOLS.some((t) => t.name === name)) return undefined;
   if (!errandsAllowed(chat)) throw new Error("Errands aren't available in this chat.");
 

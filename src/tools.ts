@@ -19,9 +19,10 @@ import { runSmartlifeTool, smartlifeTools } from "./smartlife.js";
 import { pollInChat, pollResults, savePoll } from "./polls.js";
 import { cancelReminder, createReminder, describeReminder, listReminders, MAX_TASKS } from "./reminders.js";
 import { formatDateTime } from "./time.js";
+import { newTurn, readsOutside, type TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox, OutgoingFile } from "./types.js";
 
-export type ToolContext = { chat: ChatContext; outbox: Outbox };
+export type ToolContext = { chat: ChatContext; outbox: Outbox; turn: TurnInfo };
 
 type Tool<S extends z.ZodObject = z.ZodObject> = {
   name: string;
@@ -519,13 +520,18 @@ export async function toolsFor(chat: ChatContext): Promise<BetaToolUnion[]> {
   return extra.length ? [...toolParams, ...extra] : toolParams;
 }
 
-export async function runTool(name: string, input: unknown, ctx: ToolContext): Promise<{ content: string; isError: boolean }> {
+/**
+ * Runs one of Friday's tools. A caller without a turn (a test, a script) gets one in which the person typed nothing, so
+ * tools that check what the person asked for treat every value as not theirs.
+ */
+export async function runTool(name: string, input: unknown, context: Omit<ToolContext, "turn"> & { turn?: TurnInfo }): Promise<{ content: string; isError: boolean }> {
+  const ctx: ToolContext = { ...context, turn: context.turn ?? newTurn("") };
   const t = [...TOOLS, ...ADMIN_TOOLS].find((candidate) => candidate.name === name);
   try {
     if (!t) {
       const content =
-        (await runErrandTool(name, input, ctx.chat, ctx.outbox)) ?? (await runPanelTool(name, input, ctx.chat, ctx.outbox)) ?? (await runOnehubTool(name, input, ctx.chat, ctx.outbox)) ?? (await runGoogleTool(name, input, ctx.chat, ctx.outbox)) ??
-        (await runSpotifyTool(name, input, ctx.chat, ctx.outbox)) ?? (await runShopeeTool(name, input, ctx.chat, ctx.outbox)) ?? (await runSmartlifeTool(name, input, ctx.chat, ctx.outbox)) ??
+        (await runErrandTool(name, input, ctx.chat, ctx.outbox, ctx.turn)) ?? (await runPanelTool(name, input, ctx.chat, ctx.outbox, ctx.turn)) ?? (await runOnehubTool(name, input, ctx.chat, ctx.outbox, ctx.turn)) ?? (await runGoogleTool(name, input, ctx.chat, ctx.outbox, ctx.turn)) ??
+        (await runSpotifyTool(name, input, ctx.chat, ctx.outbox)) ?? (await runShopeeTool(name, input, ctx.chat, ctx.outbox)) ?? (await runSmartlifeTool(name, input, ctx.chat, ctx.outbox, ctx.turn)) ??
         (await runHevyTool(name, input, ctx.chat, ctx.outbox)) ?? (await runGroupWorkoutTool(name, input, ctx.chat, ctx.outbox));
       return content === undefined ? { content: `Unknown tool ${name}.`, isError: true } : { content, isError: false };
     }
@@ -535,6 +541,9 @@ export async function runTool(name: string, input: unknown, ctx: ToolContext): P
   } catch (err) {
     if (err instanceof z.ZodError) return { content: `Invalid input: ${z.prettifyError(err)}`, isError: true };
     return { content: err instanceof Error ? err.message : String(err), isError: true };
+  } finally {
+    // Even an error can quote what an outsider wrote; from here on, the rest of the turn has read it.
+    if (readsOutside(name)) ctx.turn.readOutside = true;
   }
 }
 

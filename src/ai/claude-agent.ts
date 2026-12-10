@@ -168,6 +168,7 @@ type WarmWorker = {
   stream: MessageStream;
   iterator: AsyncIterator<SDKMessage>;
   setToolHandler: (fn: ToolHandler) => void;
+  setBuiltInHandler: (fn: Conversation["onBuiltInTool"]) => void;
   setLabel: (label: string) => void;
   idleTimer?: ReturnType<typeof setTimeout>;
 };
@@ -285,12 +286,14 @@ export function createClaudeAgentProvider(
     let worker = a.worker;
     if (worker) {
       worker.setToolHandler(runOneTool);
+      worker.setBuiltInHandler(conv.onBuiltInTool);
       worker.setLabel(conv.label);
       worker.stream.push({ type: "user", message: { role: "user", content: prompt as never }, parent_tool_use_id: null });
       warmHits++;
     } else {
       const query = deps.query ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as QueryFn);
       let currentToolHandler = runOneTool;
+      let currentBuiltInHandler = conv.onBuiltInTool;
       let currentLabel = conv.label;
       const mcp = await fridayMcpServer(conv.tools, (name, input) => currentToolHandler(name, input));
       const abort = new AbortController();
@@ -318,6 +321,21 @@ export function createClaudeAgentProvider(
         strictMcpConfig: true,
         mcpServers: { [SERVER]: { type: "sdk", name: SERVER, instance: mcp } },
         ...(a.resume && { resume: a.resume }),
+        hooks: {
+          // Claude Code runs its web tools itself, not through Friday's MCP server. It waits for this hook before each
+          // one, so Friday knows of it before any later tool of the turn (the assistant message may arrive later).
+          PreToolUse: [
+            {
+              matcher: Object.values(WEB_TOOLS).join("|"),
+              hooks: [
+                async (input) => {
+                  if (input.hook_event_name === "PreToolUse") currentBuiltInHandler?.(input.tool_name);
+                  return {};
+                },
+              ],
+            },
+          ],
+        },
         stderr: (data) => {
           const line = redact(data.trim());
           if (line) console.warn(`[${currentLabel}] claude-agent: ${line.slice(0, 500)}`);
@@ -338,6 +356,7 @@ export function createClaudeAgentProvider(
         stream,
         iterator,
         setToolHandler: (fn) => (currentToolHandler = fn),
+        setBuiltInHandler: (fn) => (currentBuiltInHandler = fn),
         setLabel: (label) => (currentLabel = label),
       };
     }

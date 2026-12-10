@@ -3,6 +3,8 @@ import { notifySessionInvalidated, removeAgentTranscript } from "./ai/transcript
 import { config } from "./config.js";
 import { db } from "./db.js";
 import { clip, wellFormed } from "./format.js";
+import { isTerminalChat } from "./reminders.js";
+import type { Outbox } from "./types.js";
 
 /**
  * One conversation with Claude. The history is append-only while the session lives (Claude's thinking
@@ -91,6 +93,28 @@ export function expireSession(chatId: string): void {
 export function expireChatSessions(): void {
   db.prepare("UPDATE sessions SET updated_at = 0 WHERE chat_id NOT LIKE 'errand:%'").run();
   notifySessionInvalidated();
+}
+
+/**
+ * Every chat id of the private chat(s) with `number`: the one Friday writes to, and any other it has answered them in.
+ * Baileys 7 often names a 1:1 chat "<lid>@lid" instead of "<number>@s.whatsapp.net", and only turns tie such a chat to
+ * a number (as the dashboard's privateChats does). Groups, errands' own conversations and the terminal aren't private
+ * chats with them.
+ */
+export function privateChatIds(number: string, outbox: Outbox): string[] {
+  const rows = db.prepare("SELECT DISTINCT chat_id FROM turns WHERE number = ?").all(number) as { chat_id: string }[];
+  const seen = rows.map((r) => r.chat_id).filter((id) => !id.endsWith("@g.us") && !id.startsWith("errand:") && !isTerminalChat(id));
+  return [...new Set([outbox.chatIdFor(number), ...seen])];
+}
+
+/** expireSession for each of a person's private chats (privateChatIds). */
+export function expirePrivateSessions(number: string, outbox: Outbox): void {
+  for (const chatId of privateChatIds(number, outbox)) expireSession(chatId);
+}
+
+/** deleteSession for each of a person's private chats (privateChatIds). */
+export function deletePrivateSessions(number: string, outbox: Outbox): void {
+  for (const chatId of privateChatIds(number, outbox)) deleteSession(chatId);
 }
 
 export function isStale(s: Session, now = Date.now()): boolean {

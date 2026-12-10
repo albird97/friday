@@ -19,7 +19,7 @@ import { connectMessage, disconnect, googleAccount, googleAllowed, googleEnabled
 import { cancelLink, connectMessage as shopeeConnectMessage, disconnectShopee, shopeeAllowed, shopeeEnabled, shopeeShops } from "./shopee.js";
 import { connectMessage as spotifyConnectMessage, disconnectSpotify, share, sharesOf, spotifyAccount, spotifyAllowed, spotifyEnabled, unshare } from "./spotify.js";
 import { connectHevy, connectMessage as hevyConnectMessage, disconnectHevy, hevyAccount, hevyAllowed, hevyEnabled, HevyError, isBareKey, isKeyShaped, KEY_PAGE } from "./hevy.js";
-import { confirmPanel } from "./onehubpanel.js";
+import { confirmationNotes, confirmPending } from "./confirm.js";
 import { contextOn, groupContextNote, MAX_KEPT, rememberGroupMessage, setContext } from "./groupcontext.js";
 import { answerGroupInvite, groupWorkoutNote, leaveGroupWorkouts } from "./groupworkout.js";
 import { recordTool } from "./monitor.js";
@@ -31,6 +31,7 @@ import { isStyle, setStyle, STYLES, styleOf } from "./styles.js";
 import { MAX_VOICE_BYTES, transcribe, transcriptionEnabled } from "./transcribe.js";
 import { usageReport } from "./usage.js";
 import { formatDateTime, localDay, nowStamp } from "./time.js";
+import { newTurn } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 import { sendWelcome } from "./welcome.js";
 
@@ -155,8 +156,8 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   // A Hevy key pasted on its own: treated as `/hevy <key>`, so it never reaches Claude.
   if (isBareKey(chat, msg.text)) return linkHevy(chat, msg.text.trim(), (text) => outbox.sendText(chat.chatId, text, chat.replyTo));
   if (await answerGroupInvite(chat, msg.text, outbox)) return;
-  // "YA 1234" for a destructive onehub change is checked by code, never by Claude.
-  if (await confirmPanel(chat, msg.text, outbox)) return;
+  // "YA 1234" for an action held for a code is checked by code, never by Claude.
+  if (await confirmPending(chat, msg.text, outbox)) return;
 
   if (!takeDailyQuota(chat.sender.number)) {
     await outbox.sendText(chat.chatId, `You've reached today's limit of ${config.DAILY_MESSAGE_LIMIT} messages. Talk tomorrow! 👋`, chat.replyTo);
@@ -165,9 +166,15 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
 
   const content = await toContent(msg);
   if (!content) return;
-  for (const notes of [errandNotes(chat), announcementNotes(chat), groupWorkoutNote(chat), groupContextNote(chat)]) if (notes) content.unshift({ type: "text", text: notes });
+  const errands = errandNotes(chat);
+  const groupContext = groupContextNote(chat);
+  for (const notes of [confirmationNotes(chat), errands, announcementNotes(chat), groupWorkoutNote(chat), groupContext]) if (notes) content.unshift({ type: "text", text: notes });
+  // What the person typed, and whether others' words are in the turn from the start: a file or a quoted message (anyone
+  // may have written it), an errand's other side, or group members who didn't call Friday. A scheduled task's text
+  // was written earlier, not typed now.
+  const turn = newTurn(msg.isScheduledTask ? "" : msg.text, Boolean(msg.media || msg.quoted || errands || groupContext));
   const maxBudgetUsd = msg.isScheduledTask && config.FRIDAY_MAX_TASK_USD > 0 ? config.FRIDAY_MAX_TASK_USD : undefined;
-  await respond(chat, content, outbox, maxBudgetUsd ? { maxBudgetUsd } : undefined);
+  await respond(chat, content, outbox, { ...(maxBudgetUsd && { maxBudgetUsd }), turn });
 }
 
 export const ADMIN_HELP = [

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { config } from "./config.js";
 import { isAdmin } from "./contacts.js";
 import { clip } from "./format.js";
+import type { TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // Smart Life devices through Tuya's cloud API. Tuya's app SDK only runs inside a phone app, so Friday uses a cloud
@@ -230,7 +231,7 @@ export function smartlifeTools(chat: ChatContext): BetaToolUnion[] {
 }
 
 /** Runs a smartlife_* tool. Returns undefined if `name` isn't one. */
-export async function runSmartlifeTool(name: string, input: unknown, chat: ChatContext, _outbox: Outbox): Promise<string | undefined> {
+export async function runSmartlifeTool(name: string, input: unknown, chat: ChatContext, _outbox: Outbox, _turn?: TurnInfo): Promise<string | undefined> {
   if (!name.startsWith("smartlife_")) return undefined;
   if (!smartlifeAllowed(chat)) throw new Error("Smart Life isn't available in this chat.");
   if (name === "smartlife_devices") return listDevices(ListInput.parse(input).search);

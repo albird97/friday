@@ -1,8 +1,9 @@
-import { randomInt } from "node:crypto";
 import type { BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import { z } from "zod";
 import { config } from "./config.js";
+import { askConfirmation } from "./confirm.js";
 import { api, onehubAllowed, onehubResiAllowed } from "./onehub.js";
+import type { TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // onehub's admin panel, driven from WhatsApp. onehub runs the panel's own pages, forms and buttons as the person's
@@ -11,16 +12,11 @@ import type { ChatContext, Outbox } from "./types.js";
 //
 // Changes run at once, like onehub's other actions. Anything onehub marks destructive (deleting, cancelling,
 // voiding, bulk changes, buttons that ask "are you sure?" in the panel) waits for the person to type the code Friday
-// sends them. That code goes straight to WhatsApp and is checked here, before Claude sees the message: text in
-// onehub's data or the conversation can't confirm anything on its own.
-
-const CONFIRM_MINUTES = 10;
+// sends them (src/confirm.ts), checked by code before Claude sees the message: text in onehub's data or the
+// conversation can't confirm anything on its own.
 
 type RunInput = z.infer<typeof RunInput>;
 type Preview = { summary: string; destructive: boolean; token: string };
-type Pending = { code: string; input: RunInput; preview: Preview; number: string; expires: number };
-
-const pending = new Map<string, Pending>();
 
 const PagesInput = z.object({
   search: z.string().optional().describe("Optional word to filter pages by name or menu group, e.g. 'order' or 'keuangan'."),
@@ -110,7 +106,7 @@ export function panelTools(chat: ChatContext): BetaToolUnion[] {
 const requestedBy = (chat: ChatContext) => ({ name: chat.sender.name, number: chat.sender.number });
 
 /** Runs an onehub_panel_* tool. Returns undefined if `name` isn't one. */
-export async function runPanelTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox): Promise<string | undefined> {
+export async function runPanelTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox, _turn?: TurnInfo): Promise<string | undefined> {
   if (!name.startsWith("onehub_panel_") && name !== "onehub_resi") return undefined;
   if (!(name === "onehub_resi" ? onehubResiAllowed(chat) : onehubAllowed(chat))) throw new Error("onehub isn't available in this chat.");
   if (name === "onehub_panel_pages") {
@@ -134,16 +130,14 @@ async function run(input: RunInput, chat: ChatContext, outbox: Outbox): Promise<
     await outbox.sendText(chat.chatId, `✅ ${message}\n\n${preview.summary}`);
     return `onehub did it: ${message}\nThey were sent that with onehub's summary, so don't repeat it; answer in one short line at most.`;
   }
-  const code = String(randomInt(1000, 10_000));
-  pending.set(chat.chatId, { code, input, preview, number: chat.sender.number, expires: Date.now() + CONFIRM_MINUTES * 60_000 });
-  await outbox.sendText(
-    chat.chatId,
-    `⚠️ ${preview.summary}\n\nBalas *YA ${code}* dalam ${CONFIRM_MINUTES} menit untuk menjalankan. Abaikan pesan ini kalau tidak jadi.`,
-  );
-  return (
-    "Nothing has run yet: this is destructive, so the person was sent onehub's summary and a code to type. When they reply " +
-    "with it, Friday runs it and tells them the result. Don't repeat the summary or ask for the code; one short line at most."
-  );
+  return askConfirmation(chat, outbox, {
+    summary: preview.summary,
+    run: async () => {
+      // Checked again when the code comes back: access may have been taken away in the meantime.
+      if (!onehubAllowed(chat)) throw new Error("onehub isn't available in this chat.");
+      return execute(input, preview, chat);
+    },
+  });
 }
 
 type Resi = { file_name: string; mimetype: string; caption: string; data: string };
@@ -163,37 +157,4 @@ async function execute(input: RunInput, preview: Preview, chat: ChatContext): Pr
   } catch (err) {
     throw new Error(`onehub didn't do it: ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-
-/**
- * "YA 1234" in reply to a destructive onehub change: runs it without Claude. Returns true when the message was that
- * reply (right or wrong code), so it isn't also sent to Claude.
- */
-export async function confirmPanel(chat: ChatContext, text: string, outbox: Outbox): Promise<boolean> {
-  const match = /^\s*(?:ya|yes|ok)\s+(\d{4})\s*$/i.exec(text);
-  if (!match || chat.isGroup) return false;
-  const wait = pending.get(chat.chatId);
-  if (!wait || wait.number !== chat.sender.number || !onehubAllowed(chat)) return false;
-  if (Date.now() > wait.expires) {
-    pending.delete(chat.chatId);
-    await outbox.sendText(chat.chatId, "Kodenya sudah kedaluwarsa, jadi tidak ada yang dijalankan. Minta ulang ke Friday kalau masih perlu.");
-    return true;
-  }
-  if (match[1] !== wait.code) {
-    await outbox.sendText(chat.chatId, "Kodenya tidak cocok, tidak ada yang dijalankan. Periksa lagi pesan konfirmasinya.");
-    return true;
-  }
-  pending.delete(chat.chatId);
-  try {
-    const message = await execute(wait.input, wait.preview, chat);
-    await outbox.sendText(chat.chatId, `✅ ${message}`);
-  } catch (err) {
-    await outbox.sendText(chat.chatId, `❌ ${err instanceof Error ? err.message : String(err)}`);
-  }
-  return true;
-}
-
-/** For tests. */
-export function clearPanelConfirmations(): void {
-  pending.clear();
 }

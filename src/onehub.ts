@@ -7,6 +7,7 @@ import { config } from "./config.js";
 import { findContact } from "./contacts.js";
 import { db } from "./db.js";
 import { clip } from "./format.js";
+import type { TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // onehub is the family business's back office. Friday can read its database through a read-only role, and run a
@@ -198,7 +199,7 @@ export async function onehubTools(chat: ChatContext): Promise<BetaToolUnion[]> {
 }
 
 /** Runs an onehub_* tool. Returns undefined if `name` isn't one. */
-export async function runOnehubTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox): Promise<string | undefined> {
+export async function runOnehubTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox, _turn?: TurnInfo): Promise<string | undefined> {
   if (!name.startsWith("onehub_")) return undefined;
   if (!onehubAllowed(chat)) throw new Error("onehub isn't available in this chat.");
   if (name === "onehub_query") return formatRowsOf(await select(checkQuery(QueryInput.parse(input).sql)));
