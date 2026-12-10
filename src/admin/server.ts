@@ -24,7 +24,7 @@ import {
   type Block,
   type Session,
 } from "./auth.js";
-import { chatNameOf, privateChatsOf, snapshot } from "./data.js";
+import { cachedSnapshot, chatNameOf, forgetSnapshots, privateChatsOf } from "./data.js";
 import { ACTIONS, DEFAULT_MODEL, FLASHES, RANGES, type AdminAction, type Flash, type LoginView, type RangeDays, type Section, type ViewContext } from "./types.js";
 import { renderDashboard, renderLogin, renderMain, renderMessage } from "./view.js";
 
@@ -302,7 +302,7 @@ async function dashboard({ req, url, outbox }: Visit): Promise<Reply> {
   const range = rangeOf(url.searchParams.get("range"));
   const done = url.searchParams.get("done");
   const ctx: ViewContext = { csrf: session.csrf, range, flash: FLASHES.find((flash) => flash === done), asset };
-  const s = await snapshot({ range, currentSession: session.id, outbox });
+  const s = await cachedSnapshot({ range, currentSession: session.id, outbox });
   return html(200, partial ? renderMain(s, ctx) : renderDashboard(s, ctx));
 }
 
@@ -454,6 +454,8 @@ async function action({ req, outbox }: Visit): Promise<Reply> {
       break;
     }
   }
+  // The page this sends the admin back to shows what the action did, not the snapshot from before it.
+  forgetSnapshots();
   return redirect(`/admin?range=${rangeOf(form.get("range"))}&done=${AFTER[chosen].flash}#${anchor}`);
 }
 

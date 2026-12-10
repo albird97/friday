@@ -44,6 +44,47 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+// Indexes only the dashboard reads turns by (the table itself is in db.ts): with them, the per-chat totals and the
+// per-day counts and answer times are read from an index alone instead of from every row.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS turns_chat_person ON turns (chat_id, number, at);
+  CREATE INDEX IF NOT EXISTS turns_day_stats ON turns (day, outcome, ms, chat_id);
+`);
+
+const SNAPSHOT_FRESH_MS = 20_000;
+
+type CachedSnapshot = { expiresAt: number; shared: Promise<Snapshot>; bySession: Map<string | undefined, Snapshot> };
+const snapshots = new Map<RangeDays, CachedSnapshot>();
+
+/**
+ * The snapshot the dashboard shows, made at most every 20 seconds per range and shared by every tab and browser: each
+ * open tab asks every 30 seconds, and the queries run on the thread that answers chats. Only the sign-in list is made
+ * per session, since it marks which one is asking.
+ */
+export async function cachedSnapshot(opts: SnapshotOptions): Promise<Snapshot> {
+  const now = opts.now ?? Date.now();
+  let cached = snapshots.get(opts.range);
+  if (!cached || now >= cached.expiresAt) {
+    const entry: CachedSnapshot = { expiresAt: now + SNAPSHOT_FRESH_MS, shared: snapshot({ ...opts, now, currentSession: undefined }), bySession: new Map() };
+    // A failed one isn't kept: the next request tries again.
+    entry.shared.catch(() => snapshots.get(opts.range) === entry && snapshots.delete(opts.range));
+    snapshots.set(opts.range, entry);
+    cached = entry;
+  }
+  const shared = await cached.shared;
+  let own = cached.bySession.get(opts.currentSession);
+  if (!own) {
+    own = { ...shared, security: securityOf(shared.generatedAt, opts.currentSession) };
+    cached.bySession.set(opts.currentSession, own);
+  }
+  return own;
+}
+
+/** After a dashboard action: the next page shows what it changed. */
+export function forgetSnapshots(): void {
+  snapshots.clear();
+}
+
 export async function snapshot(opts: SnapshotOptions): Promise<Snapshot> {
   const now = opts.now ?? Date.now();
   const when = calendar(now, opts.range);
@@ -466,11 +507,15 @@ type Activity = { name: string; lastAt: number; messages: number; today: number 
  * 180 days) rather than the range, so "last active" means just that and groups from before the range keep their names.
  */
 function chatTurns(when: Calendar): ChatTurns[] {
-  // With a single MAX(), SQLite takes name and chat_name from the row that has it: the latest turn.
+  // The totals come from one pass over turns_chat_person, in its order and without reading a row; then only each
+  // chat and person's latest turn is read, for the names it carried. (Reading just the range through turns_at was
+  // measured slower: it has to sort for the GROUP BY.)
   return sql(
-    `SELECT chat_id AS chatId, number, name, chat_name AS chatName, MAX(at) AS lastAt,
-            SUM(at >= @rangeStart AND at < @tomorrowStart) AS messages, SUM(at >= @todayStart AND at < @tomorrowStart) AS today
-       FROM turns GROUP BY chat_id, number`,
+    `SELECT l.chatId, l.number, t.name, t.chat_name AS chatName, l.lastAt, l.messages, l.today
+       FROM (SELECT chat_id AS chatId, number, MAX(at) AS lastAt, SUM(at >= @rangeStart AND at < @tomorrowStart) AS messages,
+                    SUM(at >= @todayStart AND at < @tomorrowStart) AS today
+               FROM turns GROUP BY chat_id, number) AS l
+       JOIN turns AS t ON t.id = (SELECT id FROM turns WHERE chat_id = l.chatId AND number = l.number AND at = l.lastAt ORDER BY id DESC LIMIT 1)`,
   ).all({ rangeStart: when.rangeStart, todayStart: when.todayStart, tomorrowStart: when.tomorrowStart }) as ChatTurns[];
 }
 

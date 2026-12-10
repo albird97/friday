@@ -231,6 +231,9 @@ admin gets a WhatsApp message on each sign-in, and on blocks the first at once a
 Locked out anyway? Send `/dashboard buka` to Friday in your private chat to lift every block. Forms carry a
 per-session token and must come from the dashboard's own address.
 
+The figures are worked out at most every 20 seconds and shared by every open tab; an action from the dashboard shows
+its result at once.
+
 For a panel of the admin's own outside Friday, `GET /admin/api/usage` answers today's tokens for everyone as JSON
 (`token_total`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, estimated `dollars`) to a
 request carrying `Authorization: Bearer <DASHBOARD_API_TOKEN>`, without a sign-in. With `DASHBOARD_API_TOKEN` empty in
