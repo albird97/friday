@@ -11,7 +11,7 @@ import sharp from "sharp";
 import { syncCatalog } from "./catalog.js";
 import { addContact, allContacts, contactByNumber, isAdmin, isDisabled, removeContact, takeDailyQuota } from "./contacts.js";
 import { db } from "./db.js";
-import { readDocx, readXlsx } from "./docs/read.js";
+import { clipAttachment, readDocx, readXlsx } from "./docs/read.js";
 import { clip } from "./format.js";
 import { imagesEnabled, saveImage } from "./images.js";
 import { chatModel, currentModel, FAMILIES, isFamily, latestModel, personOf, setChatModel, setModel } from "./model.js";
@@ -41,8 +41,10 @@ export type Media = {
   kind: "image" | "document" | "audio" | "video" | "sticker";
   mimetype: string;
   fileName?: string;
+  /** The size the message declares: the sender's claim, so only good for refusing early. */
   size?: number;
-  download: () => Promise<Buffer>;
+  /** The file, or undefined once it turns out bigger than `maxBytes`. Throws when it can't be downloaded. */
+  download: (maxBytes: number) => Promise<Buffer | undefined>;
 };
 
 /** A message from any channel (WhatsApp or the terminal), already identified and normalised. */
@@ -687,21 +689,55 @@ async function readableImage(mimetype: string, data: Buffer): Promise<{ mimetype
   }
 }
 
+/**
+ * Downloads an attachment, at most `maxBytes` of it. A failure is only logged: what a failed download says can come from
+ * whoever sent the message, so Claude only hears that it failed.
+ */
+async function fetchMedia(media: Media, maxBytes: number): Promise<Buffer | "too large" | "failed"> {
+  try {
+    const data = await media.download(maxBytes);
+    return data && data.length <= maxBytes ? data : "too large";
+  } catch (err) {
+    console.warn(`Couldn't download an attachment (${media.kind}, ${media.mimetype}):`, err instanceof Error ? err.message : err);
+    return "failed";
+  }
+}
+
+const couldNotDownload = (what: string) => `[They sent ${what} that couldn't be downloaded; ask them to send it again.]`;
+
 /** A voice note as a line Claude can read: its transcript, or why there isn't one. */
 async function voiceNote(media: Media): Promise<string> {
   if (!transcriptionEnabled) return "[They sent a voice note, which you can't listen to (transcription isn't set up). Ask them to type it.]";
-  if ((media.size ?? 0) > MAX_VOICE_BYTES) return "[They sent a voice note that's too long to transcribe. Ask them to send it in shorter parts or type it.]";
+  const tooLong = "[They sent a voice note that's too long to transcribe. Ask them to send it in shorter parts or type it.]";
+  if ((media.size ?? 0) > MAX_VOICE_BYTES) return tooLong;
   const started = Date.now();
+  const audio = await fetchMedia(media, MAX_VOICE_BYTES);
+  if (audio === "too large") return tooLong;
+  if (audio === "failed") {
+    recordTool("voice_note", false, Date.now() - started);
+    return couldNotDownload("a voice note");
+  }
   try {
-    const text = await transcribe(await media.download());
+    const text = await transcribe(audio);
     recordTool("voice_note", true, Date.now() - started);
     return text
       ? `[Voice note, transcribed automatically (may contain small mistakes): "${text}"]`
       : "[They sent a voice note with no recognisable speech.]";
   } catch (err) {
     recordTool("voice_note", false, Date.now() - started);
+    // transcribe's own readable reasons (e.g. the day's allowance is used up); download errors never get here.
     return `[They sent a voice note that couldn't be transcribed: ${err instanceof Error ? err.message : err} Ask them to type it.]`;
   }
+}
+
+/** Which of Friday's readers opens an attachment that isn't a voice note or video, if any. */
+function readerFor(media: Media): "image" | "pdf" | "xlsx" | "docx" | "text" | undefined {
+  if (media.kind === "image" || media.kind === "sticker") return "image";
+  if (media.mimetype === "application/pdf") return "pdf";
+  if (media.mimetype === XLSX_MIME || /\.xlsx$/i.test(media.fileName ?? "")) return "xlsx";
+  if (media.mimetype === DOCX_MIME || /\.docx$/i.test(media.fileName ?? "")) return "docx";
+  if (media.mimetype.startsWith("text/") || TEXT_FILE.test(media.fileName ?? "")) return "text";
+  return undefined;
 }
 
 /** Builds Claude's user turn: attachments first, then the stamped text. */
@@ -712,31 +748,39 @@ async function toContent(msg: Incoming): Promise<BetaContentBlockParam[] | undef
 
   if (media) {
     const name = media.fileName ? ` "${media.fileName}"` : "";
+    const reader = media.kind === "audio" || media.kind === "video" ? undefined : readerFor(media);
+    const what = reader === "image" ? "an image" : `a file${name}`;
+    const tooLarge = `[They sent ${what} that's too large for you to open (over 20 MB).]`;
     if (media.kind === "audio") notes.push(await voiceNote(media));
     else if (media.kind === "video") notes.push("[They sent a video, which you can't watch.]");
-    else if ((media.size ?? 0) > MAX_FILE_BYTES) notes.push(`[They sent a file${name} that's too large for you to open (over 20 MB).]`);
-    else if (media.kind === "image" || media.kind === "sticker") {
-      const image = await readableImage(media.mimetype.split(";")[0], await media.download());
-      if (image) {
-        blocks.push({ type: "image", source: { type: "base64", media_type: image.mimetype, data: image.data.toString("base64") } });
-        if (imagesEnabled) notes.push(`[The photo above is image #${saveImage(msg.chat.chatId, image.mimetype, image.data)}.]`);
-      } else notes.push("[They sent an image you can't open (unsupported format).]");
-    } else if (media.mimetype === "application/pdf") {
-      const data = await media.download();
-      blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: data.toString("base64") }, title: media.fileName });
-    } else if (media.mimetype === XLSX_MIME || /\.xlsx$/i.test(media.fileName ?? "")) {
-      const extracted = await readXlsx(await media.download());
-      if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
-      else notes.push(`[They sent an Excel file${name} that couldn't be read (may be corrupted or password-protected). Ask them to send a CSV or PDF.]`);
-    } else if (media.mimetype === DOCX_MIME || /\.docx$/i.test(media.fileName ?? "")) {
-      const extracted = await readDocx(await media.download());
-      if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
-      else notes.push(`[They sent a Word file${name} that couldn't be read (may be corrupted or password-protected). Ask them to send a PDF.]`);
-    } else if (media.mimetype.startsWith("text/") || TEXT_FILE.test(media.fileName ?? "")) {
-      const data = await media.download();
-      blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: data.toString("utf8") }, title: media.fileName });
-    } else {
+    else if (!reader) {
       notes.push(`[They sent a file${name} (${media.mimetype}) that you can't open. You can read PDFs, Word (.docx), Excel (.xlsx), images and text files; suggest sending one of those.]`);
+    } else if ((media.size ?? 0) > MAX_FILE_BYTES) notes.push(tooLarge);
+    else {
+      // Images too: readableImage shrinks anything over MAX_IMAGE_BYTES.
+      const data = await fetchMedia(media, MAX_FILE_BYTES);
+      if (data === "too large") notes.push(tooLarge);
+      else if (data === "failed") notes.push(couldNotDownload(what));
+      else if (reader === "image") {
+        const image = await readableImage(media.mimetype.split(";")[0], data);
+        if (image) {
+          blocks.push({ type: "image", source: { type: "base64", media_type: image.mimetype, data: image.data.toString("base64") } });
+          if (imagesEnabled) notes.push(`[The photo above is image #${saveImage(msg.chat.chatId, image.mimetype, image.data)}.]`);
+        } else notes.push("[They sent an image you can't open (unsupported format).]");
+      } else if (reader === "pdf") {
+        blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: data.toString("base64") }, title: media.fileName });
+      } else if (reader === "xlsx") {
+        const extracted = await readXlsx(data);
+        if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
+        else notes.push(`[They sent an Excel file${name} that couldn't be read (may be corrupted, password-protected or too big). Ask them to send a CSV or PDF.]`);
+      } else if (reader === "docx") {
+        const extracted = await readDocx(data);
+        if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
+        else notes.push(`[They sent a Word file${name} that couldn't be read (may be corrupted, password-protected or too big). Ask them to send a PDF.]`);
+      } else {
+        // Clipped like Word and Excel: a big CSV would otherwise cost hundreds of thousands of tokens on every step.
+        blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: clipAttachment(data.toString("utf8")) }, title: media.fileName });
+      }
     }
   }
 

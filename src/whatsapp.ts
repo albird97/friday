@@ -1,14 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import makeWASocket, {
   Browsers,
+  DEF_MEDIA_HOST,
+  DEFAULT_ORIGIN,
   decryptPollVote,
   DisconnectReason,
-  downloadMediaMessage,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
+  getMediaKeys,
   getUrlFromDirectPath,
   isJidGroup,
   isLidUser,
@@ -19,6 +21,7 @@ import makeWASocket, {
   normalizeMessageContent,
   sha256,
   useMultiFileAuthState,
+  type MediaType,
   type WAMessage,
   type WAMessageContent,
   type WASocket,
@@ -78,6 +81,117 @@ export function readVote(
     }
   }
   return undefined;
+}
+
+/** How long one attachment may take to arrive, a re-upload request included; then the chat's turn goes on without it. */
+const MEDIA_TIMEOUT_MS = 90_000;
+const MEDIA_KINDS = ["image", "document", "audio", "video", "sticker"] as const;
+type MediaFields = { url?: string | null; directPath?: string | null; mediaKey?: Uint8Array | null };
+
+/** The attachment in a message, if any: its kind and the fields that say where it is and how it's encrypted. */
+function mediaIn(content: WAMessageContent | undefined) {
+  for (const kind of MEDIA_KINDS) {
+    const m = content?.[`${kind}Message`];
+    if (m) return { kind, m };
+  }
+  return undefined;
+}
+
+const isWhatsAppHost = (hostname: string) => hostname.endsWith(".whatsapp.net");
+
+/**
+ * Where an attachment is fetched from: WhatsApp's own media servers only. The sender's client writes `url` and
+ * `directPath` into the message, and a modified one can point them anywhere (a service on Friday's own server, say), so
+ * the path must be a path and the host, when the message names one, WhatsApp's.
+ */
+export function mediaUrl(media: MediaFields): string | undefined {
+  const { directPath, url } = media;
+  if (!directPath?.startsWith("/") || directPath.startsWith("//")) return undefined;
+  let host = DEF_MEDIA_HOST;
+  if (url) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return undefined;
+    }
+    if (parsed.protocol !== "https:" || !isWhatsAppHost(parsed.hostname)) return undefined;
+    host = parsed.hostname;
+  }
+  const target = new URL(getUrlFromDirectPath(directPath, host));
+  return isWhatsAppHost(target.hostname) && !target.port ? target.href : undefined;
+}
+
+/** `promise`, or a rejection once `signal` aborts (for waits that can't be cancelled themselves). */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/** An attachment's encrypted bytes, "gone" when WhatsApp no longer has them, or undefined past what `maxBytes` allows. */
+async function fetchEncrypted(media: MediaFields, maxBytes: number, signal: AbortSignal): Promise<Buffer | "gone" | undefined> {
+  const url = mediaUrl(media);
+  if (!url) throw new Error("Refused to download an attachment from outside WhatsApp's media servers.");
+  const res = await fetch(url, { headers: { Origin: DEFAULT_ORIGIN }, signal });
+  if (res.status === 404 || res.status === 410) {
+    await res.body?.cancel();
+    return "gone";
+  }
+  if (!res.ok || !res.body) {
+    await res.body?.cancel();
+    throw new Error(`WhatsApp's media server answered ${res.status}.`);
+  }
+  // On top of the file: AES padding (up to 16 bytes) and a 10-byte MAC. Leaving the loop early cancels the download.
+  const limit = maxBytes + 26;
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for await (const chunk of res.body) {
+    received += chunk.byteLength;
+    if (received > limit) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Downloads and decrypts an attachment as Baileys' downloadMediaMessage does, but only from WhatsApp's servers
+ * (mediaUrl), never more than `maxBytes` whatever size the message declares (undefined once it's over), and within one
+ * time limit that includes asking the sender's phone to upload expired media again (`reupload`), which Baileys would
+ * wait for forever.
+ */
+export async function downloadMedia(
+  media: MediaFields,
+  type: MediaType,
+  maxBytes: number,
+  reupload?: () => Promise<MediaFields>,
+  timeoutMs = MEDIA_TIMEOUT_MS,
+): Promise<Buffer | undefined> {
+  // A timer of our own rather than AbortSignal.timeout, whose timer doesn't keep Node running while it waits.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new Error(`The attachment took longer than ${timeoutMs / 1000} s.`)), timeoutMs);
+  const { signal } = timeout;
+  let encrypted: Buffer | "gone" | undefined;
+  try {
+    encrypted = await fetchEncrypted(media, maxBytes, signal);
+    if (encrypted === "gone" && reupload) {
+      media = await abortable(reupload(), signal);
+      encrypted = await fetchEncrypted(media, maxBytes, signal);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  if (encrypted === "gone") throw new Error("The attachment is no longer on WhatsApp's media servers.");
+  if (!encrypted) return undefined;
+  const { cipherKey, iv } = await getMediaKeys(media.mediaKey, type);
+  // Only whole AES blocks are decrypted; what's left after them is the MAC (Baileys doesn't check it either).
+  const blocks = encrypted.subarray(0, encrypted.length - (encrypted.length % 16));
+  const decipher = createDecipheriv("aes-256-cbc", cipherKey, iv);
+  const data = Buffer.concat([decipher.update(blocks), decipher.final()]);
+  return data.length <= maxBytes ? data : undefined;
 }
 
 // Catalog items list features, not goods: no price (WhatsApp then shows none) and no country of origin.
@@ -270,23 +384,18 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
   }
 
   function mediaOf(message: WAMessage, content: WAMessageContent | undefined): Media | undefined {
-    const pick = (
-      [
-        ["image", content?.imageMessage],
-        ["document", content?.documentMessage],
-        ["audio", content?.audioMessage],
-        ["video", content?.videoMessage],
-        ["sticker", content?.stickerMessage],
-      ] as const
-    ).find(([, m]) => m);
-    if (!pick) return undefined;
-    const [kind, m] = pick;
+    const found = mediaIn(content);
+    if (!found) return undefined;
+    const { kind, m } = found;
+    // Media gone from WhatsApp's servers (an old photo replied to) is asked of the sender's phone again; the new address
+    // it answers with is checked like the first.
+    const reupload = async () => mediaIn(normalizeMessageContent((await sock.updateMediaMessage(message)).message))?.m ?? m;
     return {
       kind,
-      mimetype: m!.mimetype ?? "application/octet-stream",
-      fileName: "fileName" in m! ? (m.fileName ?? undefined) : undefined,
-      size: m!.fileLength ? Number(m!.fileLength) : undefined,
-      download: () => downloadMediaMessage(message, "buffer", {}, { logger, reuploadRequest: sock.updateMediaMessage }),
+      mimetype: m.mimetype ?? "application/octet-stream",
+      fileName: "fileName" in m ? (m.fileName ?? undefined) : undefined,
+      size: m.fileLength ? Number(m.fileLength) : undefined,
+      download: (maxBytes) => downloadMedia(m, kind, maxBytes, reupload),
     };
   }
 
