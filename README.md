@@ -234,7 +234,8 @@ per-session token and must come from the dashboard's own address.
 For a panel of the admin's own outside Friday, `GET /admin/api/usage` answers today's tokens for everyone as JSON
 (`token_total`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, estimated `dollars`) to a
 request carrying `Authorization: Bearer <DASHBOARD_API_TOKEN>`, without a sign-in. With `DASHBOARD_API_TOKEN` empty in
-`.env` (the default) it answers 404.
+`.env` (the default), or shorter than 32 characters (Friday logs why), it answers 404. Wrong tokens count like wrong
+passwords: five from one address block it, from the API and the sign-in, for 15 minutes.
 
 ## Errands with people outside the contacts
 

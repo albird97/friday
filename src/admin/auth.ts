@@ -78,16 +78,19 @@ export function signInLimits() {
     return until > now ? { ok: false, retryAfterMs: until - now } : { ok: true };
   }
 
-  /** Counts a wrong try. Returns the block it started, if it started one. */
-  function failed(ip: string, now = Date.now()): Block | undefined {
+  /**
+   * Counts a wrong try. Returns the block it started, if it started one. countsForEveryone: false for a wrong API
+   * token, which only its own address pays for (a misconfigured panel shouldn't pause everyone's sign-ins).
+   */
+  function failed(ip: string, now = Date.now(), countsForEveryone = true): Block | undefined {
     for (const [other, tries] of byIp) if (recent(tries, now).length === 0 && tries.blockedUntil <= now) byIp.delete(other);
     const key = limitKey(ip);
     const mine = byIp.get(key) ?? { at: [], blockedUntil: 0 };
     byIp.set(key, mine);
     recent(everyone, now);
     mine.at.push(now);
-    everyone.at.push(now);
-    if (everyone.at.length >= TRIES_IN_ALL) return block(everyone, "everyone", ip, now);
+    if (countsForEveryone) everyone.at.push(now);
+    if (countsForEveryone && everyone.at.length >= TRIES_IN_ALL) return block(everyone, "everyone", ip, now);
     if (mine.at.length >= TRIES_PER_IP) return block(mine, "ip", ip, now);
     return undefined;
   }

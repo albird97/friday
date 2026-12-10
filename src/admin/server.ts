@@ -11,7 +11,19 @@ import { expireChatSessions, expireSession } from "../session.js";
 import { formatDateTime } from "../time.js";
 import type { Outbox } from "../types.js";
 import { dayTokens } from "../usage.js";
-import { dashboardConfigured, endOtherSessions, endSession, sameSecret, SESSION_MAX_MS, sessionFor, signIn, type Block, type Session } from "./auth.js";
+import {
+  dashboardConfigured,
+  endOtherSessions,
+  endSession,
+  loginAllowed,
+  noteFailure,
+  sameSecret,
+  SESSION_MAX_MS,
+  sessionFor,
+  signIn,
+  type Block,
+  type Session,
+} from "./auth.js";
 import { chatNameOf, privateChatsOf, snapshot } from "./data.js";
 import { ACTIONS, DEFAULT_MODEL, FLASHES, RANGES, type AdminAction, type Flash, type LoginView, type RangeDays, type Section, type ViewContext } from "./types.js";
 import { renderDashboard, renderLogin, renderMain, renderMessage } from "./view.js";
@@ -461,12 +473,43 @@ const json = (status: number, data: unknown, headers: Record<string, string> = {
   body: JSON.stringify(data),
 });
 
-/** Today's token use for the owner's own dashboard panel: no session, just DASHBOARD_API_TOKEN as a Bearer token. */
-function usageApi({ req }: Visit): Reply {
+const MIN_API_TOKEN = 32;
+let shortTokenLogged: string | undefined;
+
+/** DASHBOARD_API_TOKEN, or "" (off) when it's unset or short enough to be guessed. */
+function apiToken(): string {
   const token = config.DASHBOARD_API_TOKEN;
+  if (!token || token.length >= MIN_API_TOKEN) return token;
+  if (shortTokenLogged !== token) {
+    shortTokenLogged = token;
+    console.warn(
+      `DASHBOARD_API_TOKEN has fewer than ${MIN_API_TOKEN} characters, so /admin/api/usage stays off. Make a longer one, e.g. with: openssl rand -base64 32`,
+    );
+  }
+  return "";
+}
+apiToken(); // says so at startup, not only on the panel's first request
+
+/**
+ * Today's token use for the owner's own dashboard panel: no session, just DASHBOARD_API_TOKEN as a Bearer token. Wrong
+ * tokens count against the sender's address like wrong passwords (blocking it from signing in too), but never toward
+ * the everyone-block, which is about sign-ins.
+ */
+function usageApi({ req, outbox, ip }: Visit): Reply {
+  const token = apiToken();
   if (!token) return notFound();
-  const given = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""))?.[1] ?? "";
-  if (!sameSecret(given, token)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
+  const allowed = loginAllowed(ip, Date.now(), true); // its own address's block only, as above
+  if (!allowed.ok) {
+    return json(429, { error: "too many tries" }, { "Retry-After": String(Math.ceil(allowed.retryAfterMs / 1000)) });
+  }
+  const header = req.headers.authorization;
+  const given = /^Bearer (.+)$/.exec(String(header ?? ""))?.[1] ?? "";
+  if (!sameSecret(given, token)) {
+    // A request without any token is a crawler or a panel not set up yet, not a guess.
+    const block = header === undefined ? undefined : noteFailure(ip, Date.now(), false);
+    if (block) alertBlock(outbox, block);
+    return json(401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
+  }
   const t = dayTokens();
   return json(200, {
     tanggal: t.day,
