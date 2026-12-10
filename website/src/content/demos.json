@@ -96,14 +96,6 @@
       { "from": "friday", "kind": "text", "text": "Sudah saya sampaikan ke Sarah." }
     ]
   },
-  "friday-10": {
-    "chat": "Friday",
-    "thread": [
-      { "from": "me", "kind": "text", "text": "Reservasi meja 4 orang di Warung Sate Pak Budi, Sabtu jam 7 malam." },
-      { "from": "friday", "kind": "text", "text": "Nomornya saya temukan di Google Maps, pesannya sudah saya kirim. Balasan mereka saya teruskan ke sini." },
-      { "from": "friday", "kind": "text", "text": "📋 Beres! Meja untuk 4 orang, Sabtu jam 19.00, sudah dikonfirmasi." }
-    ]
-  },
   "friday-11": {
     "chat": "Friday",
     "story": { "time": "20.30", "sky": "malam", "caption": "Sebelum tidur, cek agenda besok." },

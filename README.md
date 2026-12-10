@@ -300,6 +300,8 @@ files, memories or onehub. Strangers who weren't contacted through an errand are
 haven't written first is what gets bot numbers flagged by WhatsApp, so keep it to real errands; `ERRAND_DAILY_LIMIT`
 (10 by default) caps new ones per day.
 
+Being limited to `ERRAND_USERS`, errands are off the website and the catalog (`internal` in `feature-map.json`).
+
 ## Business back office (onehub)
 
 Friday can also work with onehub, the business's back-office system, for the people listed in `ONEHUB_USERS` — and

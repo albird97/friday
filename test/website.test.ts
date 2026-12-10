@@ -50,6 +50,15 @@ describe("website stays in step with Friday", () => {
     assert.deepEqual(unknown, [], "New feature? Classify it in website/src/content/feature-map.json as a catalog id, internal or pending.");
   });
 
+  it("advertises no feature limited to certain people", () => {
+    // CLAUDE.md: features only some contacts get (ERRAND_USERS, ONEHUB_USERS, TUYA_USERS…) stay internal.
+    for (const file of ["errands.ts", "onehub.ts", "onehubpanel.ts", "smartlife.ts", "spotify.ts"]) {
+      const tools = [...fs.readFileSync(path.join(ROOT, "src", file), "utf8").matchAll(/\bname: "([a-z_]+)"/g)].map((m) => m[1]);
+      assert.ok(tools.length > 0, file);
+      for (const tool of tools) assert.equal(map.tools[tool], "internal", `${file}: ${tool}`);
+    }
+  });
+
   it("opens WhatsApp with the sentence Friday recognises", () => {
     const access = fs.readFileSync(path.join(ROOT, "src", "access.ts"), "utf8").toLowerCase();
     assert.ok(access.includes(site.requestText.toLowerCase()));
