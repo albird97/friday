@@ -1,8 +1,10 @@
 import "./onehub-env.js";
 import { ADMIN, WIFE } from "./setup.js";
 import assert from "node:assert/strict";
+import type http from "node:http";
+import { Readable } from "node:stream";
 import { beforeEach, describe, it } from "node:test";
-import { deliverOnehubNotice } from "../src/onehub.js";
+import { deliverOnehubNotice, handleOnehubNotice } from "../src/onehub.js";
 import type { Outbox } from "../src/types.js";
 
 let sent: { chatId: string; text: string }[] = [];
@@ -86,5 +88,27 @@ describe("notices from onehub", () => {
     assert.equal((await deliverOnehubNotice(auth, withFile({ file_name: "a.pdf", mimetype: "application/pdf", data: "bukan base64!" }), outbox)).status, 422);
     assert.equal((await deliverOnehubNotice(auth, withFile({ file_name: "a.pdf", mimetype: "pdf", data: "QQ==" }), outbox)).status, 422);
     assert.equal(files.length + sent.length, 0);
+  });
+
+  it("doesn't reject when the request is cut off mid-body", async () => {
+    const req = Object.assign(
+      new Readable({
+        read() {
+          this.push(Buffer.from('{"to": ["Albert"], "te'));
+          this.destroy(Object.assign(new Error("aborted"), { code: "ECONNRESET" }));
+        },
+      }),
+      { method: "POST", headers: auth },
+    ) as unknown as http.IncomingMessage;
+    let status = 0;
+    const res = { headersSent: false, destroyed: false, end() {} } as unknown as http.ServerResponse & { headersSent: boolean };
+    res.writeHead = ((code: number) => {
+      status = code;
+      res.headersSent = true;
+      return res;
+    }) as http.ServerResponse["writeHead"];
+    await assert.doesNotReject(handleOnehubNotice(req, res, outbox));
+    assert.equal(status, 400);
+    assert.equal(sent.length, 0);
   });
 });

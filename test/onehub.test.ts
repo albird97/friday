@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { handleIncoming, type Incoming } from "../src/bot.js";
 import { db } from "../src/db.js";
-import { checkQuery, formatRows } from "../src/onehub.js";
+import { checkQuery, formatRows, limited, onehubPool, usableActions } from "../src/onehub.js";
 import { clearConfirmations } from "../src/confirm.js";
 import { runTool } from "../src/tools.js";
+import { newTurn } from "../src/turn.js";
 import type { Outbox } from "../src/types.js";
 
 let sent: { chatId: string; text?: string }[] = [];
@@ -24,16 +25,20 @@ const outbox: Outbox = {
 };
 
 // Fake onehub API: one action, adjust_stock.
-type Call = { path: string; auth: string | null; body: any };
+type Call = { path: string; auth: string | null; key: string | null; body: any };
 const onehubCalls: Call[] = [];
 let executeFails = false;
+let executeAnswer: "json" | "timeout" | "text" = "json";
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
   const href = String(url);
   if (!href.startsWith("http://onehub.test/internal/friday")) return realFetch(url, init);
   const path = href.slice("http://onehub.test/internal/friday".length);
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-  onehubCalls.push({ path, auth: new Headers(init?.headers).get("authorization"), body });
+  const headers = new Headers(init?.headers);
+  onehubCalls.push({ path, auth: headers.get("authorization"), key: headers.get("idempotency-key"), body });
+  if (path.endsWith("/execute") && executeAnswer === "timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  if (path.endsWith("/execute") && executeAnswer === "text") return new Response("OK", { status: 200, headers: { "content-type": "text/plain" } });
   const json = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
   if (path === "/actions") {
     return json(200, {
@@ -85,6 +90,7 @@ beforeEach(() => {
   files = [];
   onehubCalls.length = 0;
   executeFails = false;
+  executeAnswer = "json";
   clearConfirmations();
 });
 
@@ -299,11 +305,36 @@ describe("onehub reading", () => {
     assert.throws(() => checkQuery("select pg_sleep(60)"), /isn't allowed/);
   });
 
+  it("can't be talked past the function check with comments, quotes, schemas or escapes", () => {
+    for (const sql of [
+      "select pg_sleep/**/(5)",
+      "select pg_sleep(1) -- x",
+      'select "pg_sleep"(5)',
+      'select pg_catalog."pg_sleep"(5)',
+      'select "pg_catalog"."pg_sleep" (5)',
+      "select pg_sleep\n(5)",
+      'select U&"pg\\005fsleep"(5)',
+      "select pg_advisory_lock(1)",
+      "select pg_try_advisory_lock(1)",
+      'select "pg_advisory_lock_shared"(1)',
+      "with t as (select pg_catalog.dblink_connect('x')) select * from t",
+    ]) {
+      assert.throws(() => checkQuery(sql), /isn't allowed|comments|U& escapes/, sql);
+    }
+    assert.equal(checkQuery('select "sleep_minutes", advisory from "orders"'), 'select "sleep_minutes", advisory from "orders"');
+  });
+
+  it("puts a LIMIT around the checked query, so the database stops past the cap", () => {
+    assert.equal(limited("select * from orders order by id"), "SELECT * FROM (\nselect * from orders order by id\n) AS friday_rows LIMIT 201");
+    assert.equal(limited(checkQuery("WITH t AS (SELECT 1) SELECT * FROM t;")), "SELECT * FROM (\nWITH t AS (SELECT 1) SELECT * FROM t\n) AS friday_rows LIMIT 201");
+  });
+
   it("formats rows compactly and caps them", () => {
     assert.equal(formatRows(["a", "b"], []), "No rows.");
     assert.equal(formatRows(["sku", "qty"], [["A-1", 3], ["B 2\nx", null]]), "2 rows\nsku | qty\nA-1 | 3\nB 2 x | ");
-    const many = formatRows(["n"], Array.from({ length: 250 }, (_, i) => [i]));
-    assert.match(many, /^250 rows \(showing the first 200/);
+    // Queries stop at 201 rows (see limited()), so past 200 the count isn't known.
+    const many = formatRows(["n"], Array.from({ length: 201 }, (_, i) => [i]));
+    assert.match(many, /^More than 200 rows \(showing the first 200/);
     assert.equal(many.split("\n").length, 202);
   });
 
@@ -315,5 +346,105 @@ describe("onehub reading", () => {
     assert.equal(write.isError, true);
     const schema = await runTool("onehub_schema", {}, { chat, outbox });
     assert.match(schema.content, /^Orders live in `orders`\.\n\nReadable tables: /);
+  });
+});
+
+describe("onehub's database connection", () => {
+  it("keeps running when the database drops an idle connection", () => {
+    const pool = onehubPool();
+    assert.ok(pool.listenerCount("error") >= 1);
+    assert.doesNotThrow(() => pool.emit("error", new Error("Connection terminated unexpectedly")));
+  });
+});
+
+describe("onehub actions after outside text", () => {
+  const asked = () => sent.find((s) => s.text?.startsWith("⚠️"));
+
+  it("asks for the code when the turn has read outside text, and runs it on the code", async () => {
+    const chat = dm(ADMIN, "").chat;
+    const result = await runTool("onehub_adjust_stock", { sku: "ABC-12", new_qty: 7 }, { chat, outbox, turn: newTurn("stok ABC-12 jadi 7", true) });
+    assert.equal(result.isError, false);
+    assert.match(result.content, /Nothing has run yet/);
+    assert.equal(onehubCalls.some((c) => c.path.endsWith("/execute")), false);
+    assert.match(asked()?.text ?? "", /^⚠️ Ubah stok ABC-12: 10 → 7\n\nBalas \*YA \d{4}\*/);
+
+    const code = /YA (\d{4})/.exec(asked()!.text!)![1];
+    await handleIncoming(dm(ADMIN, `YA ${code}`), outbox);
+    assert.equal(onehubCalls.filter((c) => c.path === "/actions/adjust_stock/execute").length, 1);
+    assert.equal(sent.at(-1)?.text, "✅ Stok ABC-12 sekarang 7.");
+    assert.equal(claude.requests.length, 0);
+  });
+
+  it("asks when Claude read query rows earlier in the same turn", async () => {
+    claude.replies.push(
+      { content: [toolUse("tu_q", "onehub_query", { sql: "select note from orders limit 1" })], stop_reason: "tool_use" },
+      { content: [toolUse("tu_a", "onehub_adjust_stock", { sku: "ABC-12", new_qty: 0 })], stop_reason: "tool_use" },
+      { content: [text("Cek kodenya.")], stop_reason: "end_turn" },
+    );
+    await handleIncoming(dm(ADMIN, "cek catatan order terakhir"), outbox);
+    assert.equal(onehubCalls.some((c) => c.path.endsWith("/execute")), false);
+    assert.ok(asked());
+  });
+
+  it("asks before an ordinary panel change too, and still runs it at once without outside text", async () => {
+    const chat = dm(ADMIN, "").chat;
+    const input = { page: "expenses/create", action: "create", data: { name: "Lakban" } };
+    const held = await runTool("onehub_panel_run", input, { chat, outbox, turn: newTurn("catat expense lakban", true) });
+    assert.match(held.content, /Nothing has run yet/);
+    assert.equal(onehubCalls.some((c) => c.path === "/panel/execute"), false);
+    assert.match(asked()?.text ?? "", /^⚠️ Buat expense Lakban/);
+
+    const now = await runTool("onehub_panel_run", input, { chat, outbox, turn: newTurn("catat expense lakban") });
+    assert.match(now.content, /onehub did it: Expense dibuat\./);
+    assert.equal(onehubCalls.filter((c) => c.path === "/panel/execute").length, 1);
+  });
+});
+
+describe("onehub executes without an answer", () => {
+  const chat = dm(ADMIN, "").chat;
+  const adjust = () => runTool("onehub_adjust_stock", { sku: "ABC-12", new_qty: 7 }, { chat, outbox });
+  const executes = () => onehubCalls.filter((c) => c.path === "/actions/adjust_stock/execute");
+
+  it("says a timed-out execute may have run, and retries the same preview with the same key", async () => {
+    executeAnswer = "timeout";
+    const first = await adjust();
+    assert.equal(first.isError, true);
+    assert.match(first.content, /^onehub may have run it: onehub didn't answer in time\. Check in onehub whether it happened before trying again\.$/);
+    assert.doesNotMatch(first.content, /didn't run/);
+    assert.ok(!sent.some((s) => s.text?.startsWith("✅")));
+
+    executeAnswer = "json";
+    const retry = await adjust();
+    assert.equal(retry.isError, false);
+    const [a, b] = executes();
+    assert.ok(a.key && a.key === b.key, "the retry of the same preview sends the same Idempotency-Key");
+
+    await adjust();
+    assert.notEqual(executes()[2].key, a.key, "after an answer, a new execute is a new request");
+  });
+
+  it("reports a 200 that isn't JSON as done, not as an error", async () => {
+    executeAnswer = "text";
+    const result = await adjust();
+    assert.equal(result.isError, false);
+    assert.match(result.content, /^onehub ran it: /);
+    assert.equal(sent.find((s) => s.text?.startsWith("✅"))?.text, "✅ onehub menjalankannya, tanpa keterangan.\n\nUbah stok ABC-12: 10 → 7");
+  });
+});
+
+describe("onehub's action list", () => {
+  it("leaves out actions whose names clash with Friday's own tools or aren't valid tool names", () => {
+    const schema = { type: "object", properties: {} };
+    const list = usableActions([
+      { name: "adjust_stock", description: "ok", input_schema: schema },
+      { name: "query", description: "clash", input_schema: schema },
+      { name: "panel_run", description: "clash", input_schema: schema },
+      { name: "resi", description: "clash", input_schema: schema },
+      { name: "bad name!", description: "invalid", input_schema: schema },
+      { name: "x".repeat(60), description: "too long", input_schema: schema },
+      { name: "adjust_stock", description: "twice", input_schema: schema },
+      { name: "no_schema", description: "no schema" },
+    ]);
+    assert.deepEqual(list.map((a) => a.name), ["adjust_stock"]);
   });
 });

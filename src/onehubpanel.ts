@@ -2,7 +2,7 @@ import type { BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/me
 import { z } from "zod";
 import { config } from "./config.js";
 import { askConfirmation } from "./confirm.js";
-import { api, onehubAllowed, onehubResiAllowed } from "./onehub.js";
+import { api, execute, onehubAllowed, onehubResiAllowed } from "./onehub.js";
 import type { TurnInfo } from "./turn.js";
 import type { ChatContext, Outbox } from "./types.js";
 
@@ -11,9 +11,9 @@ import type { ChatContext, Outbox } from "./types.js";
 // nothing the person couldn't do in the panel themselves.
 //
 // Changes run at once, like onehub's other actions. Anything onehub marks destructive (deleting, cancelling,
-// voiding, bulk changes, buttons that ask "are you sure?" in the panel) waits for the person to type the code Friday
-// sends them (src/confirm.ts), checked by code before Claude sees the message: text in onehub's data or the
-// conversation can't confirm anything on its own.
+// voiding, bulk changes, buttons that ask "are you sure?" in the panel), and any change in a turn that has read text
+// someone else wrote, waits for the person to type the code Friday sends them (src/confirm.ts), checked by code before
+// Claude sees the message: text in onehub's data or the conversation can't confirm anything on its own.
 
 type RunInput = z.infer<typeof RunInput>;
 type Preview = { summary: string; destructive: boolean; token: string };
@@ -106,7 +106,7 @@ export function panelTools(chat: ChatContext): BetaToolUnion[] {
 const requestedBy = (chat: ChatContext) => ({ name: chat.sender.name, number: chat.sender.number });
 
 /** Runs an onehub_panel_* tool. Returns undefined if `name` isn't one. */
-export async function runPanelTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox, _turn?: TurnInfo): Promise<string | undefined> {
+export async function runPanelTool(name: string, input: unknown, chat: ChatContext, outbox: Outbox, turn?: TurnInfo): Promise<string | undefined> {
   if (!name.startsWith("onehub_panel_") && name !== "onehub_resi") return undefined;
   if (!(name === "onehub_resi" ? onehubResiAllowed(chat) : onehubAllowed(chat))) throw new Error("onehub isn't available in this chat.");
   if (name === "onehub_panel_pages") {
@@ -117,15 +117,20 @@ export async function runPanelTool(name: string, input: unknown, chat: ChatConte
     const body = InspectInput.parse(input);
     return (await api<{ text: string }>("POST", "/panel/inspect", { ...body, requested_by: requestedBy(chat) })).text;
   }
-  if (name === "onehub_panel_run") return run(RunInput.parse(input), chat, outbox);
+  if (name === "onehub_panel_run") return run(RunInput.parse(input), chat, outbox, turn);
   if (name === "onehub_resi") return resi(ResiInput.parse(input), chat, outbox);
   throw new Error(`Unknown onehub panel tool ${name}.`);
 }
 
-async function run(input: RunInput, chat: ChatContext, outbox: Outbox): Promise<string> {
+/**
+ * Previews, then executes: at once for an ordinary change the person asked for; after the code Friday sends them for a
+ * destructive one, or for any change when this turn has read text someone else wrote (query rows, panel records, a web
+ * page, an email, an attachment), since that text may be what asked for it.
+ */
+async function run(input: RunInput, chat: ChatContext, outbox: Outbox, turn?: TurnInfo): Promise<string> {
   const preview = await api<Preview>("POST", "/panel/preview", { ...input, requested_by: requestedBy(chat) });
-  if (!preview.destructive) {
-    const message = await execute(input, preview, chat);
+  if (!preview.destructive && !turn?.readOutside) {
+    const message = await execute("/panel/execute", { ...input, token: preview.token, requested_by: requestedBy(chat) });
     // Sent by code, not by Claude, so what the person reads is exactly what onehub did.
     await outbox.sendText(chat.chatId, `✅ ${message}\n\n${preview.summary}`);
     return `onehub did it: ${message}\nThey were sent that with onehub's summary, so don't repeat it; answer in one short line at most.`;
@@ -135,7 +140,7 @@ async function run(input: RunInput, chat: ChatContext, outbox: Outbox): Promise<
     run: async () => {
       // Checked again when the code comes back: access may have been taken away in the meantime.
       if (!onehubAllowed(chat)) throw new Error("onehub isn't available in this chat.");
-      return execute(input, preview, chat);
+      return execute("/panel/execute", { ...input, token: preview.token, requested_by: requestedBy(chat) });
     },
   });
 }
@@ -148,13 +153,4 @@ async function resi({ order }: z.infer<typeof ResiInput>, chat: ChatContext, out
   const data = Buffer.from(file.data, "base64");
   await outbox.sendFile(chat.chatId, { data, fileName: file.file_name, mimetype: file.mimetype, caption: file.caption });
   return `Sent ${file.file_name} (${Math.ceil(data.length / 1024)} KB). Don't repeat it; one short line at most.`;
-}
-
-async function execute(input: RunInput, preview: Preview, chat: ChatContext): Promise<string> {
-  try {
-    const result = await api<{ message: string }>("POST", "/panel/execute", { ...input, token: preview.token, requested_by: requestedBy(chat) });
-    return result.message;
-  } catch (err) {
-    throw new Error(`onehub didn't do it: ${err instanceof Error ? err.message : String(err)}`);
-  }
 }

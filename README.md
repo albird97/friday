@@ -279,16 +279,27 @@ Friday sends into the group. Nothing else of onehub works there. Friday never ma
 
 - **Looking things up** ("sales today?", "stock of ABC-12", "unshipped orders as Excel"): Friday writes SQL against
   onehub's database through a PostgreSQL role that can only `SELECT`, and never sees tables or columns that role isn't
-  granted (credentials, payroll…). Queries are limited to one statement, 8 seconds and 200 rows.
+  granted (credentials, payroll…). Queries are limited to one statement, 8 seconds and 200 rows (the database stops
+  after 201), and may not contain SQL comments or a few functions (sleeping, advisory locks, files, other servers).
+  That list only keeps queries tame: the read-only role and transaction are what stop writes, and the connection is
+  reset after every query.
 - **Doing things** (e.g. correcting stock): onehub's internal API lists the actions it allows. When that person asks
-  for one, Friday has onehub compute its preview and then runs it straight away (no confirmation code); Friday's code,
-  not Claude, sends them onehub's result and summary.
+  for one, Friday has onehub compute its preview and then runs it straight away; Friday's code, not Claude, sends them
+  onehub's result and summary. If Claude has read text someone else wrote earlier in the same turn (onehub query rows
+  or panel records, a web page, an email, an attachment or quoted message), that text could be what asked for it, so
+  the change waits for a code instead, as below.
 - **Anything else in the panel** (create, edit, delete, any button on any page): `onehub_panel_pages`,
   `onehub_panel_inspect` and `onehub_panel_run` drive onehub's own admin panel pages, forms and actions as that
   person's onehub user, so onehub's permissions, validation and audit log apply as if they had clicked. Ordinary changes
-  run at once. Destructive ones (delete, cancel, void, bulk, anything the panel asks to confirm) wait until the person
-  replies `YA <code>` with the 4-digit code Friday sends them; Friday's code checks that reply before Claude sees it,
-  and Claude never sees the code. Codes expire after 10 minutes and work once.
+  run at once, with the same exception for turns that read someone else's text. Destructive ones (delete, cancel, void,
+  bulk, anything the panel asks to confirm) always wait until the person replies `YA <code>` with the 4-digit code
+  Friday sends them; Friday's code checks that reply before Claude sees it, and Claude never sees the code. Codes
+  expire after 10 minutes and work once.
+- **When onehub doesn't answer**: an action or panel change that times out or loses its connection may still have
+  been applied, so Friday says it *may* have run and to check before trying again. Every execute carries an
+  `Idempotency-Key` header; when the same preview is executed again within an hour of a call that got no answer, it
+  carries the same key. onehub's side should remember the keys it has applied and answer a repeat with the first
+  result instead of applying it again.
 - **Shipping labels** ("kirim resi 260803ABC"): `onehub_resi` sends the resi PDF of one Shopee or TikTok/Tokopedia
   order as a WhatsApp document, made by the same code as the panel's Cetak Resi button, as that person's onehub user.
 - **Notices from onehub** (e.g. a Shopee buyer's chat about to pass the 12-hour reply limit, or a courier handover
