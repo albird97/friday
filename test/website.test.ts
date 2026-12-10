@@ -16,10 +16,16 @@ const map = json("feature-map.json") as { tools: Record<string, string>; command
 const site = json("site.json") as { botNumber: string; requestText: string };
 const catalogIds = catalogItems().map((item) => item.id);
 
-const sources = fs
-  .readdirSync(path.join(ROOT, "src"))
-  .filter((file) => file.endsWith(".ts"))
-  .map((file) => fs.readFileSync(path.join(ROOT, "src", file), "utf8"))
+/** Every file under dir (recursively) whose name passes the filter. */
+const filesUnder = (dir: string, keep: (file: string) => boolean): string[] =>
+  fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && keep(entry.name))
+    .map((entry) => path.join(entry.parentPath, entry.name));
+
+// All of src/, subfolders included: a tool or command added in src/admin/ or src/market/ needs a decision too.
+const sources = filesUnder(path.join(ROOT, "src"), (file) => file.endsWith(".ts"))
+  .map((file) => fs.readFileSync(file, "utf8"))
   .join("\n");
 const names = (pattern: RegExp) => [...new Set([...sources.matchAll(pattern)].map((match) => match[1]))];
 
@@ -49,14 +55,23 @@ describe("website stays in step with Friday", () => {
     assert.ok(access.includes(site.requestText.toLowerCase()));
   });
 
-  it("keeps private things off the public page", () => {
-    const copy = fs
-      .readdirSync(CONTENT)
-      .filter((file) => file !== "feature-map.json")
-      .map((file) => fs.readFileSync(path.join(CONTENT, file), "utf8"))
-      .join("\n");
-    assert.doesNotMatch(copy, /onehub|end-to-end|\/var\/www/i);
-    const numbers = [...copy.matchAll(/\b62\d{8,13}\b/g)].map((match) => match[0]);
-    assert.deepEqual([...new Set(numbers)].filter((number) => number !== site.botNumber), []);
+  it("keeps private things off the public page and the catalog", () => {
+    // Everything the site is built from (its copy, pages, components and public files) and the WhatsApp catalog. Only
+    // feature-map.json may name the limited features, to classify them as internal.
+    const text = /\.(astro|ts|mjs|json|css|html|txt|svg|xml)$/;
+    const files = [
+      ...filesUnder(path.join(ROOT, "website", "src"), (file) => text.test(file)),
+      ...filesUnder(path.join(ROOT, "website", "public"), (file) => text.test(file)),
+      path.join(ROOT, "catalog", "items.json"),
+    ].filter((file) => path.basename(file) !== "feature-map.json");
+    assert.ok(files.some((file) => file.endsWith("FeaturePicker.astro")), "pages and components are checked");
+    for (const file of files) {
+      const copy = fs.readFileSync(file, "utf8");
+      const where = path.relative(ROOT, file);
+      // Features limited to certain people (CLAUDE.md, "Shipping a feature"), and how the server is laid out.
+      assert.doesNotMatch(copy, /onehub|smart ?life|tuya|spotify|errand|end-to-end|\/var\/www/i, where);
+      const numbers = [...copy.matchAll(/\b62\d{8,13}\b/g)].map((match) => match[0]);
+      assert.deepEqual([...new Set(numbers)].filter((number) => number !== site.botNumber), [], where);
+    }
   });
 });
