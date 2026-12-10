@@ -118,8 +118,10 @@ you found it in number_source. If sources disagree or you can't find one, say so
 - goal: what to achieve plus every detail you may share (date, time, party size, name for the booking, phone…). \
 Anything not in it stays private, so ask ${person} for missing essentials first.
 - first_message: short and polite, in the first person as ${person} ("Halo, saya ${person}, mau reservasi…").
-The first message goes out as soon as you call start_errand, without a confirmation, so have the number, the goal and \
-the message right first. After that you handle the other side's replies within the goal, and everything both ways is shown here. Questions the errand can't decide arrive here as "❓" messages \
+When ${person} typed the number, the first message goes out as soon as you call start_errand. A number you found \
+yourself is shown to ${person} with its source and the first message, and nothing goes out until they reply with a \
+code Friday sends them, which you never see or ask for. Either way, have the number, the goal and the message right \
+first. After that you handle the other side's replies within the goal, and everything both ways is shown here. Questions the errand can't decide arrive here as "❓" messages \
 (and as system notes): pass the answer, or any new instruction, with errand_reply. Use list_errands and end_errand as \
 needed. Only for errands ${person} asked for — never marketing, spam, or contacting people who wouldn't expect it.`;
 

@@ -246,6 +246,11 @@ export function converse(conv: Conversation, content: BetaContentBlockParam[]): 
   return turns.run(conv.key, () => converseNow(conv, content));
 }
 
+/** Resolves once the turn running in conversation `key` (if any) has ended, e.g. to act on what a tool asked for after it. */
+export function afterTurn(key: string): Promise<void> {
+  return turns.run(key, async () => {});
+}
+
 async function converseNow(conv: Conversation, content: BetaContentBlockParam[]): Promise<void> {
   const previous = loadSession(conv.key);
   let session: Session;

@@ -251,9 +251,11 @@ passwords: five from one address block it, from the API and the sign-in, for 15 
 People listed in `ERRAND_USERS` can ask Friday, in their private chat, to deal with someone who isn't a contact —
 "book a table for 4 at Sate Senayan on Saturday at 7", "ask this shop if they have size 42":
 
-1. If they don't give a number, Friday looks it up (Google Maps listing, website, Instagram bio, Linktree…), checks
-   that it's on WhatsApp, and sends the first message straight away (no confirmation code). Friday's code then shows
-   them what went out, to which number, and where the number came from.
+1. If they give the number, Friday checks that it's on WhatsApp and sends the first message straight away. If they
+   don't, Friday looks it up (Google Maps listing, website, Instagram bio, Linktree…) and checks it too, but a number
+   it found could be wrong, so Friday's code first shows them the number, where it came from and the first message,
+   and nothing is sent until they reply with the code it gives (*YA 1234*). Either way Friday's code then shows them
+   what went out and to which number.
 2. Friday then answers the other side by itself **in their name**, written as them in the first person, within the
    brief: it shares only the details given, and anything else — a deposit, another time, a price — comes back as a
    "❓" question first. It doesn't volunteer that it's an assistant, but if the other side sincerely asks whether
