@@ -21,10 +21,11 @@ import { cancelLink, connectMessage as shopeeConnectMessage, disconnectShopee, s
 import { connectMessage as spotifyConnectMessage, disconnectSpotify, share, sharesOf, spotifyAccount, spotifyAllowed, spotifyEnabled, unshare } from "./spotify.js";
 import { connectHevy, connectMessage as hevyConnectMessage, disconnectHevy, hevyAccount, hevyAllowed, hevyEnabled, HevyError, isBareKey, isKeyShaped, KEY_PAGE } from "./hevy.js";
 import { confirmationNotes, confirmPending } from "./confirm.js";
-import { contextOn, groupContextNote, MAX_KEPT, rememberGroupMessage, setContext } from "./groupcontext.js";
-import { answerGroupInvite, groupWorkoutNote, leaveGroupWorkouts } from "./groupworkout.js";
+import { contextOn, groupContextNote, isOnlyKey, MAX_KEPT, rememberGroupMessage, setContext } from "./groupcontext.js";
+import { answerGroupInvite, groupWorkoutNote } from "./groupworkout.js";
 import { recordTool } from "./monitor.js";
 import { EVERYWHERE, isPaused, parseDuration, pause, resume } from "./pause.js";
+import { purgeContact } from "./purge.js";
 import type { Reminder } from "./reminders.js";
 import { deleteSession, expireChatSessions, expireSession } from "./session.js";
 import { statusReport } from "./status.js";
@@ -117,16 +118,31 @@ export async function runScheduledTask(task: Reminder, outbox: Outbox): Promise<
   db.prepare("UPDATE reminders SET last_said = ? WHERE id = ?").run(said.join("\n"), task.id);
 }
 
+/** Not quoted: a quote would keep the key on screen after they delete their message. */
+const groupKeyWarning = () =>
+  `⚠️ Jangan kirim API key di grup, semua anggota bisa membacanya. Hapus pesannya, buat key baru di ${KEY_PAGE} supaya yang ini tidak berlaku, lalu kirim /hevy <api key> di chat pribadi dengan saya.`;
+
 async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   const { chat } = msg;
   if (!msg.addressed) {
+    // Someone switched off in the dashboard is ignored here too: what they write isn't kept for Claude either.
+    if (isDisabled(chat.sender.number)) return;
+    // A Hevy key posted in a group without calling Friday is never kept, but its owner is warned all the same.
+    const [command, key] = msg.text.trim().split(/\s+/);
+    const postsKey = command?.toLowerCase() === "/hevy" ? !!key && isKeyShaped(key) : isOnlyKey(msg.text);
+    if (chat.isGroup && postsKey) {
+      if (hevyEnabled && !isPaused(chat.chatId)) await outbox.sendText(chat.chatId, groupKeyWarning());
+      return;
+    }
     rememberGroupMessage(chat, msg.text, msg.media?.kind);
     return;
   }
 
   // While paused (/diam, /stop) Friday stays quiet; only the admin's commands get through, so they can resume it.
+  // Anything else from the admin, a slash or not, gets no answer from Claude either.
   const admin = isAdmin(chat.sender.number);
-  if (!(admin && msg.text.startsWith("/")) && isPaused(chat.chatId)) {
+  if (isPaused(chat.chatId)) {
+    if (admin && msg.text.startsWith("/") && (await runCommand(msg, outbox))) return;
     if (admin && !chat.isGroup) await outbox.sendText(chat.chatId, "⏸️ Friday sedang dihentikan (/stop). Kirim /lanjut untuk menyalakannya lagi.");
     return;
   }
@@ -236,9 +252,12 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       deleteSession(chat.chatId);
       await reply("Fresh start! 🧹 I've cleared this conversation. Memories and reminders are kept.");
       return true;
-    case "/id":
-      await reply(`Chat id: ${chat.chatId}\nYour number: +${chat.sender.number}`);
+    case "/id": {
+      // Asked in a group, the answer goes to their private chat: everyone in the group would see their number.
+      const text = `Chat id: ${chat.chatId}\nYour number: +${chat.sender.number}`;
+      await (chat.isGroup ? outbox.sendText(outbox.chatIdFor(chat.sender.number), text) : reply(text));
       return true;
+    }
     case "/usage":
     case "/contacts": {
       if (!admin) return false;
@@ -579,15 +598,24 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
     case "/remove": {
       if (!admin) return false;
       const result = removeContact(args.join(" "));
-      if (result.removed) {
-        await disconnect(result.removed.number, outbox);
-        disconnectHevy(result.removed.number, outbox.chatIdFor(result.removed.number));
-        leaveGroupWorkouts(result.removed.number);
-        disconnectSpotify(result.removed.number, outbox);
-        disconnectShopee(result.removed.number, outbox);
-        db.prepare("DELETE FROM spotify_shares WHERE partner = ?").run(result.removed.number);
+      if (!result.removed) {
+        await toAdmin(result.error ?? "Couldn't remove that contact.");
+        return true;
       }
-      await toAdmin(result.removed ? `Removed ${result.removed.name}.` : (result.error ?? "Couldn't remove that contact."));
+      const { name } = result.removed;
+      const purged = await purgeContact(result.removed.number, outbox);
+      await toAdmin(
+        [
+          `✅ ${name} dihapus dari kontak.`,
+          `- ${purged.schedules} pengingat, pesan terjadwal dan tugas dihentikan`,
+          `- ${purged.memories} ingatan dan ${purged.errands} titip pesan dihapus`,
+          "- riwayat obrolan, pengaturan model dan gaya chat pribadinya, berbagi Spotify dan permintaan aksesnya dihapus",
+          purged.failed.length
+            ? `- ⚠️ gagal diputus: ${purged.failed.join(", ")} (cek log); yang lain sudah diputus`
+            : "- akun yang terhubung (Google, Hevy, Spotify, Shopee) diputus",
+          "Catatan pemakaian token dan statistiknya tetap disimpan.",
+        ].join("\n"),
+      );
       return true;
     }
     default:

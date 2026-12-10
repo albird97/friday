@@ -28,9 +28,19 @@ export function setContext(chatId: string, on: boolean): void {
 
 const LABELS = { image: "photo", document: "file", audio: "voice note", video: "video", sticker: "sticker" } as const;
 
-/** Keeps a group message that didn't call Friday, if this group has context on. */
+// Hevy API keys are UUIDs (src/hevy.ts). One pasted in a group is never kept, so it never reaches Claude either.
+const KEY = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const KEY_REMOVED = "[key removed]";
+
+export const redactKeys = (text: string) => text.replace(KEY, KEY_REMOVED);
+
+/** True when the whole message is a Hevy-style key. */
+export const isOnlyKey = (text: string) => redactKeys(text.trim()) === KEY_REMOVED;
+
+/** Keeps a group message that didn't call Friday, if this group has context on. Anything key-shaped is blanked out. */
 export function rememberGroupMessage(chat: ChatContext, text: string, media?: keyof typeof LABELS, now = Date.now()): void {
   if (!chat.isGroup || !contextOn(chat.chatId)) return;
+  text = redactKeys(text); // before clipping, so no half key is left
   const clipped = text.length > MAX_CHARS ? `${text.slice(0, MAX_CHARS)}…` : text;
   const body = [media ? `[${LABELS[media]}]` : "", clipped].filter(Boolean).join(" ");
   if (!body) return;
@@ -39,6 +49,11 @@ export function rememberGroupMessage(chat: ChatContext, text: string, media?: ke
     `DELETE FROM group_log WHERE chat_id = ? AND (at < ? OR id NOT IN
        (SELECT id FROM group_log WHERE chat_id = ? ORDER BY id DESC LIMIT ?))`,
   ).run(chat.chatId, now - MAX_AGE_MS, chat.chatId, MAX_KEPT);
+}
+
+/** Forgets kept messages past their 24 hours in every group, also those where nobody has written since. */
+export function pruneGroupLog(now = Date.now()): void {
+  db.prepare("DELETE FROM group_log WHERE at < ?").run(now - MAX_AGE_MS);
 }
 
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: config.TIMEZONE, hour: "2-digit", minute: "2-digit", hour12: false });

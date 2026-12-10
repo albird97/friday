@@ -14,11 +14,11 @@ export async function announce(text: string, outbox: Outbox, gapMs = GAP_MS): Pr
   const failed: string[] = [];
   for (const [i, contact] of contacts.entries()) {
     if (i > 0) await new Promise((resolve) => setTimeout(resolve, gapMs));
-    const chatId = outbox.chatIdFor(contact.number);
     try {
       if ((await outbox.isOnWhatsApp?.(contact.number)) === false) throw new Error("tidak terdaftar di WhatsApp");
-      await outbox.sendText(chatId, text);
-      db.prepare("INSERT INTO announcement_notes (chat_id, text, created_at) VALUES (?, ?, ?)").run(chatId, text, Date.now());
+      await outbox.sendText(outbox.chatIdFor(contact.number), text);
+      // By number: their reply may come from a chat WhatsApp names by LID rather than by number.
+      db.prepare("INSERT INTO announcement_notes (number, text, created_at) VALUES (?, ?, ?)").run(contact.number, text, Date.now());
     } catch (err) {
       failed.push(`- ${contact.name} (+${contact.number}): ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -27,9 +27,13 @@ export async function announce(text: string, outbox: Outbox, gapMs = GAP_MS): Pr
   return failed.length ? `${report}\n\n⚠️ Gagal:\n${failed.join("\n")}` : report;
 }
 
-/** Announcements this chat hasn't talked about yet, so Friday knows what someone is replying to. Each is given once. */
+/**
+ * Announcements this person hasn't talked about yet, so Friday knows what they're replying to. Each is given once, in
+ * their private chat (announcements went there, not to groups).
+ */
 export function announcementNotes(chat: ChatContext): string | undefined {
-  const rows = db.prepare("DELETE FROM announcement_notes WHERE chat_id = ? RETURNING text").all(chat.chatId) as { text: string }[];
+  if (chat.isGroup) return undefined;
+  const rows = db.prepare("DELETE FROM announcement_notes WHERE number = ? RETURNING text").all(chat.sender.number) as { text: string }[];
   if (rows.length === 0) return undefined;
   return `[System note — announcements already sent to this person, don't repeat them:\n${rows.map((r) => `- ${r.text}`).join("\n")}]`;
 }

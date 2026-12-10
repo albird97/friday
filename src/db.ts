@@ -115,9 +115,10 @@ db.exec(`
     noted           INTEGER NOT NULL DEFAULT 0,
     created_at      INTEGER NOT NULL
   );
+  -- number: whom the announcement went to (their private chat may be keyed by number or by LID).
   CREATE TABLE IF NOT EXISTS announcement_notes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id     TEXT NOT NULL,
+    number      TEXT NOT NULL,
     text        TEXT NOT NULL,
     created_at  INTEGER NOT NULL
   );
@@ -309,3 +310,23 @@ for (const [table, column, type] of [
 // the first one's conversation.
 db.exec("CREATE INDEX IF NOT EXISTS token_usage_at ON token_usage (at)");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS sessions_agent_session ON sessions (agent_session) WHERE agent_session IS NOT NULL");
+
+// Announcement notes used to be keyed by "<number>@s.whatsapp.net", which a private chat named "<lid>@lid" never
+// matched. Now by the number itself.
+if ((db.prepare("PRAGMA table_info(announcement_notes)").all() as { name: string }[]).some((c) => c.name === "chat_id")) {
+  db.exec("ALTER TABLE announcement_notes RENAME COLUMN chat_id TO number");
+  db.exec("UPDATE announcement_notes SET number = substr(number, 1, instr(number, '@') - 1) WHERE number LIKE '%@%'");
+}
+
+// Tables of features that are gone (confirmation codes held in the database); they may still hold old requests.
+db.exec("DROP TABLE IF EXISTS pending_actions; DROP TABLE IF EXISTS google_pending; DROP TABLE IF EXISTS hevy_pending;");
+
+/**
+ * Folds the write-ahead log into friday.db and closes it, for shutting down: a stopped Friday then leaves one complete
+ * file, and a backup restored over it isn't overwritten by a stale friday.db-wal on the next start.
+ */
+export function closeDatabase(): void {
+  if (!db.open) return;
+  db.pragma("wal_checkpoint(TRUNCATE)");
+  db.close();
+}

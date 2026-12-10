@@ -10,6 +10,16 @@ import type { ChatContext, Outbox } from "./types.js";
 const REQUEST = "halo friday, aku mau coba";
 const REPLY = "Halo! 👋 Friday saat ini hanya bisa dipakai lewat undangan. Permintaanmu sudah saya teruskan ke pengelola. Kalau disetujui, nanti saya sapa kamu di sini ya.";
 
+const KEPT_DAYS = 30;
+
+/**
+ * Forgets requests older than 30 days (the dashboard lists them that long), so a stranger's number and name aren't kept
+ * for good. Someone who asks again after that is answered again.
+ */
+export function pruneAccessRequests(now = Date.now()): void {
+  db.prepare("DELETE FROM access_requests WHERE day < ?").run(localDay(new Date(now - KEPT_DAYS * 86_400_000)));
+}
+
 /** The name comes from the sender's WhatsApp profile, so it can't be trusted to look like a name. */
 const cleanName = (name: string) => name.replace(/[^\p{L}\p{N} .'-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 30) || "Tanpa Nama";
 

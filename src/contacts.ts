@@ -29,7 +29,13 @@ export function isAdmin(number: string): boolean {
 export function addContact(name: string, number: string): Contact {
   const digits = number.replace(/\D/g, "");
   if (digits.length < 8) throw new Error(`"${number}" doesn't look like a phone number (use country code, e.g. 6281234567890).`);
+  // WhatsApp knows numbers only with their country code: "0812…" would be a contact who can never write.
+  if (digits.startsWith("0")) {
+    throw new Error(`Nomor "${number}" belum pakai kode negara. Tulis dengan kode negara di depan, tanpa 0, misalnya untuk Indonesia: /add ${name.trim()} 62${digits.slice(1)}`);
+  }
   db.prepare("INSERT OR REPLACE INTO contacts (number, name, added_at) VALUES (?, ?, ?)").run(digits, name.trim(), Date.now());
+  // Asked on the website and now let in: the request is settled.
+  db.prepare("DELETE FROM access_requests WHERE number = ?").run(digits);
   return { name: name.trim(), number: digits };
 }
 
