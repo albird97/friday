@@ -729,7 +729,7 @@ async function toContent(msg: Incoming): Promise<BetaContentBlockParam[] | undef
       if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
       else notes.push(`[They sent an Excel file${name} that couldn't be read (may be corrupted or password-protected). Ask them to send a CSV or PDF.]`);
     } else if (media.mimetype === DOCX_MIME || /\.docx$/i.test(media.fileName ?? "")) {
-      const extracted = readDocx(await media.download());
+      const extracted = await readDocx(await media.download());
       if (extracted) blocks.push({ type: "document", source: { type: "text", media_type: "text/plain", data: extracted }, title: media.fileName });
       else notes.push(`[They sent a Word file${name} that couldn't be read (may be corrupted or password-protected). Ask them to send a PDF.]`);
     } else if (media.mimetype.startsWith("text/") || TEXT_FILE.test(media.fileName ?? "")) {

@@ -58,7 +58,7 @@ describe("Office attachment reading (.xlsx and .docx)", () => {
 
   it("reads a Word (.docx) buffer back into paragraphs and table rows", async () => {
     const docx = await markdownToDocx("Laporan Bulanan", "Ringkasan bulan ini & target.\n\n| Item | Nilai |\n|---|---|\n| Omzet | 150jt |");
-    const text = readDocx(docx);
+    const text = await readDocx(docx);
     assert.ok(text);
     assert.match(text, /Laporan Bulanan/);
     assert.match(text, /Ringkasan bulan ini & target\./);
