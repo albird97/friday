@@ -9,7 +9,8 @@ Friday runs each Claude turn through one of two providers (`src/ai/`), chosen wi
 
 Everything else stays as it was: WhatsApp in and out, prompts, history, memories, reminders and schedules, the
 database and every tool. Both providers keep one conversation per chat, carry a summary into the next one, learn
-long-term memories, cache the prompt for an hour and record token use and cost the same way.
+long-term memories, cache the prompt for an hour and record token use and cost the same way (with one gap for
+`claude-agent-sdk`, under Known limitations).
 
 ## Why the Agent SDK can't use a Claude subscription here
 
@@ -167,7 +168,11 @@ then `sudo /opt/friday/app/scripts/linux-service.sh update`. The database column
 
 - Same cost as the API, or slightly more: Claude Code adds its own short system text, and its prompt can't share one
   cache across chats the way the Messages API path does (each chat's cache is still kept for an hour).
-- Tokens used inside Claude Code's own web search and fetch steps aren't broken down per step; the totals are recorded.
+- Only the requests of Claude Code's main loop are recorded in `/usage`, the alerts and the dashboard. Its auxiliary
+  model calls (the small model behind WebSearch and WebFetch, conversation compaction and the like) aren't, so spend on
+  this provider reads somewhat low. The SDK reports them only inside `modelUsage`, a running total per Claude Code
+  session that carries over when a session is resumed, so it can't be split per turn without keeping each session's
+  last totals.
 - Friday's own history of a Claude Code turn keeps the text people saw, not every tool step in between; a recap after
   a lost session therefore has less detail than Claude Code's own copy had.
 - `data/claude-agent/` isn't in the daily backup; a restored server continues each chat from the recap and summary.

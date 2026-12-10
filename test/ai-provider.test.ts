@@ -211,10 +211,24 @@ describe("claude-agent-sdk with the real Claude Code", () => {
     const files = () => fs.readdirSync(path.join(config.agentDir, "config", "projects"), { recursive: true }).map(String).filter((f) => f.includes(id));
     assert.ok(files().length > 0);
 
-    claudeAgentProvider.prune(Date.now() + 2 * 3_600_000);
+    // Even an hour-old file stays while its chat's session is live.
+    const projects = path.join(config.agentDir, "config", "projects");
+    const hourAgo = new Date(Date.now() - 2 * 3_600_000);
+    for (const f of files()) fs.utimesSync(path.join(projects, f), hourAgo, hourAgo);
+    claudeAgentProvider.prune(Date.now());
     assert.ok(files().length > 0, "nothing of a chat's live session goes");
     deleteSession(chatOf(WIFE));
     assert.deepEqual(files(), [], "gone at once, as the privacy page promises for the chat history");
+  });
+
+  it("deletes the copy of a chat that went quiet, whose session will never be resumed", async () => {
+    claude.replies.push({ content: [text("ok")], stop_reason: "end_turn" });
+    await handleIncoming(dm(WIFE, "halo"), outbox);
+    const id = agentSessionOf(chatOf(WIFE))!;
+    const files = () => fs.readdirSync(path.join(config.agentDir, "config", "projects"), { recursive: true }).map(String).filter((f) => f.includes(id));
+    assert.ok(files().length > 0);
+    claudeAgentProvider.prune(Date.now() + 2 * 3_600_000); // past SESSION_IDLE_HOURS: the session is stale
+    assert.deepEqual(files(), []);
   });
 
   it("deletes the old copy when a conversation starts over", async () => {

@@ -9,7 +9,7 @@ import { db } from "../db.js";
 import { clip, SKIP, toWhatsApp } from "../format.js";
 import { currentModel, personOf } from "../model.js";
 import { recordTool } from "../monitor.js";
-import { recapOf, type Session } from "../session.js";
+import { isStale, recapOf, type Session } from "../session.js";
 import { recordUsage } from "../usage.js";
 import { AiError, type AiErrorKind, redact } from "./errors.js";
 import { Semaphore, type AiProvider } from "./provider.js";
@@ -442,7 +442,8 @@ export function createClaudeAgentProvider(
       clearTimeout(timer);
       active.delete(abort);
       if (!keepWarm) closeWorker(worker);
-      // Spent even if the turn failed. Claude Code's own side calls (e.g. inside WebSearch) aren't itemised here.
+      // Spent even if the turn failed. Claude Code's own side calls (e.g. inside WebSearch) aren't recorded: the result's
+      // modelUsage has them only as a running total for the whole session (docs/ai-provider.md, Known limitations).
       // Each request's usage comes as its reply starts: input and cache are final, output only counts the first
       // tokens (2 of 63 on the first live turn, 3 Dec 2026). The result has the turn's final output and web searches
       // (main loop only: our one model), so with a result those go on its last request. Without one (a crash, a
@@ -594,7 +595,10 @@ export function createClaudeAgentProvider(
       let removed = 0;
       const projects = projectsDir();
       if (fs.existsSync(projects)) {
-        const live = new Set((db.prepare("SELECT agent_session FROM sessions WHERE agent_session IS NOT NULL").all() as { agent_session: string }[]).map((r) => r.agent_session));
+        // A stale session is never resumed (its next message starts over from Friday's own copy), so its transcript goes
+        // too, also when the chat went quiet and that next message never came.
+        const rows = db.prepare("SELECT agent_session, updated_at, tokens FROM sessions WHERE agent_session IS NOT NULL").all() as { agent_session: string; updated_at: number; tokens: number }[];
+        const live = new Set(rows.filter((r) => !isStale({ updatedAt: r.updated_at, tokens: r.tokens } as Session, now)).map((r) => r.agent_session));
         for (const project of fs.readdirSync(projects, { withFileTypes: true })) {
           if (!project.isDirectory()) continue;
           const dir = path.join(projects, project.name);
