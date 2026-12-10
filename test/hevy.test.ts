@@ -74,6 +74,29 @@ describe("linking Hevy", () => {
     assert.equal(claude.requests.length, 0);
   });
 
+  it("takes a key sent with other words as linking, and never passes it to Claude", async () => {
+    await say(chatOf(WIFE), `ini key hevy saya: ${KEYS.sarah} makasih`);
+    assert.match(last(), /Hevy terhubung: \*sarah_lifts\*/);
+    assert.equal(claude.requests.length, 0);
+    assert.equal(rows("sessions", chatOf(WIFE).chatId), 0, "nor into the chat history");
+  });
+
+  it("holds back a message whose key-shaped code Hevy refuses, and says why", async () => {
+    await say(chatOf(WIFE), `tolong cek ${KEYS.revoked} ya`);
+    assert.match(last(), /bentuknya seperti API key Hevy, tapi Hevy menolaknya/);
+    assert.equal(claude.requests.length, 0);
+    assert.equal(rows("hevy_accounts"), 0);
+  });
+
+  it("warns about a key in any message to Friday in a group, and doesn't pass it on", async () => {
+    await say(groupOf(WIFE), `Friday, ini key hevy aku ${KEYS.sarah}, tolong sambungin`);
+    assert.match(last(), /Jangan kirim API key di grup/);
+    assert.equal(sent.at(-1)!.quote, undefined, "the warning doesn't quote the key back");
+    assert.equal(claude.requests.length, 0);
+    assert.equal(hevyFake.calls.length, 0);
+    assert.equal(rows("hevy_accounts"), 0);
+  });
+
   it("says plainly when Hevy refuses the key, and keeps nothing", async () => {
     await link(WIFE, KEYS.revoked);
     assert.match(last(), /ditolak Hevy/);

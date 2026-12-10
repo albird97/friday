@@ -379,10 +379,12 @@ sudo /opt/friday/app/scripts/linux-service.sh google fridayai.my.id
 
 Anyone who uses [Hevy](https://www.hevyapp.com) with Hevy Pro can link their own account: send `/hevy` in a private
 chat, copy the API key from [hevy.com/settings?developer](https://hevy.com/settings?developer), and send
-`/hevy <api key>` (or just paste the key). Friday checks the key with Hevy and keeps it
-encrypted with `GOOGLE_TOKEN_KEY`, which is all the setup Hevy needs. The key is handled before Claude, so it never
-reaches Claude or the chat history. `/hevy putus` forgets it. A key posted in a group, calling Friday or not, gets a
-warning to delete it and make a new one, and is never kept for `/context`.
+`/hevy <api key>` (or just paste the key, alone or in a sentence about it). Friday checks the key with Hevy and keeps it
+encrypted with `GOOGLE_TOKEN_KEY`, which is all the setup Hevy needs. A message that is a key (a UUID), or that has one
+next to words like "hevy", "api" or "key", is handled before Claude, so a key never reaches Claude or the chat history:
+in a private chat it's taken as the key (if Hevy refuses it, Friday says it held the message back), and in a group,
+calling Friday or not, it gets a warning to delete it and make a new one, and is never kept for `/context`.
+`/hevy putus` forgets it.
 
 Then, in that private chat only:
 

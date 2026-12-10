@@ -27,7 +27,10 @@ export function hevyAccount(number: string): HevyAccount | undefined {
 
 /** What `/hevy <key>` accepts. Hevy's keys are UUIDs; this is a little looser in case that changes. */
 export const isKeyShaped = (text: string) => /^[A-Za-z0-9-]{16,100}$/.test(text);
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_IN_TEXT = /(?<![0-9a-z-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z-])/i;
+
+/** What a person reads after posting a key in a group. Not a quote: that would keep the key on screen. */
+export const GROUP_KEY_WARNING = `⚠️ Jangan kirim API key di grup, semua anggota bisa membacanya. Hapus pesannya, buat key baru di ${KEY_PAGE} supaya yang ini tidak berlaku, lalu kirim /hevy <api key> di chat pribadi dengan saya.`;
 
 export class HevyError extends Error {
   constructor(
@@ -123,11 +126,11 @@ export function connectMessage(adminName: string): string {
 }
 
 /**
- * True when a private message is nothing but a Hevy-style key (a UUID), whenever it's sent. It's handled like
- * `/hevy <key>`, so a key pasted on its own never reaches Claude; such a message means little else.
+ * A Hevy-style key (a UUID) anywhere in a message, while Hevy is on. bot.ts handles such a message without Claude, alone
+ * or with other words ("ini key saya: …"), so a key never reaches Claude or the chat history.
  */
-export function isBareKey(chat: ChatContext, text: string): boolean {
-  return hevyAllowed(chat) && UUID.test(text.trim());
+export function hevyKeyIn(text: string): string | undefined {
+  return hevyEnabled ? UUID_IN_TEXT.exec(text)?.[0] : undefined;
 }
 
 /** Checks a key with Hevy and keeps it. Returns the Hevy profile name; throws HevyError when Hevy says no. */

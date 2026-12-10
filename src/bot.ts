@@ -19,7 +19,7 @@ import { errandFor, errandIncoming, errandNotes } from "./errands.js";
 import { connectMessage, disconnect, googleAccount, googleAllowed, googleEnabled, youtubeMessage } from "./google.js";
 import { cancelLink, connectMessage as shopeeConnectMessage, disconnectShopee, shopeeAllowed, shopeeEnabled, shopeeShops } from "./shopee.js";
 import { connectMessage as spotifyConnectMessage, disconnectSpotify, share, sharesOf, spotifyAccount, spotifyAllowed, spotifyEnabled, unshare } from "./spotify.js";
-import { connectHevy, connectMessage as hevyConnectMessage, disconnectHevy, hevyAccount, hevyAllowed, hevyEnabled, HevyError, isBareKey, isKeyShaped, KEY_PAGE } from "./hevy.js";
+import { connectHevy, connectMessage as hevyConnectMessage, disconnectHevy, hevyAccount, hevyAllowed, hevyEnabled, HevyError, hevyKeyIn, GROUP_KEY_WARNING, isKeyShaped, KEY_PAGE } from "./hevy.js";
 import { confirmationNotes, confirmPending } from "./confirm.js";
 import { contextOn, groupContextNote, isOnlyKey, MAX_KEPT, rememberGroupMessage, setContext } from "./groupcontext.js";
 import { answerGroupInvite, groupWorkoutNote } from "./groupworkout.js";
@@ -196,8 +196,11 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   if (chat.isGroup && config.GROUP_ACCESS === "contacts" && !chat.sender.isContact) return;
 
   if (msg.text.startsWith("/") && (await runCommand(msg, outbox))) return;
-  // A Hevy key pasted on its own: treated as `/hevy <key>`, so it never reaches Claude.
-  if (isBareKey(chat, msg.text)) return linkHevy(chat, msg.text.trim(), (text) => outbox.sendText(chat.chatId, text, chat.replyTo));
+  // A Hevy key anywhere in a message never reaches Claude: in a private chat it's taken as `/hevy <key>`, and in a group,
+  // where everyone has read it, they're told to replace it.
+  const hevyKey = hevyKeyIn(msg.text);
+  if (hevyKey && chat.isGroup) return outbox.sendText(chat.chatId, GROUP_KEY_WARNING);
+  if (hevyKey && hevyAllowed(chat)) return linkHevy(chat, hevyKey, (text) => outbox.sendText(chat.chatId, text, chat.replyTo), msg.text.trim() !== hevyKey);
   if (await answerGroupInvite(chat, msg.text, outbox)) return;
   // "YA 1234" for an action held for a code is checked by code, never by Claude.
   if (await confirmPending(chat, msg.text, outbox)) return;
@@ -351,7 +354,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       if (!hevyAllowed(chat)) {
         // Not quoted: a quote would keep the key on screen after they delete their message.
         if (sub && isKeyShaped(sub)) {
-          await outbox.sendText(chat.chatId, `⚠️ Jangan kirim API key di grup, semua anggota bisa membacanya. Hapus pesannya, buat key baru di ${KEY_PAGE} supaya yang ini tidak berlaku, lalu kirim /hevy <api key> di chat pribadi dengan saya.`);
+          await outbox.sendText(chat.chatId, GROUP_KEY_WARNING);
         } else await reply("Hevy hanya bisa dihubungkan dan dipakai di chat pribadi dengan saya.");
         return true;
       }
@@ -649,8 +652,11 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
   }
 }
 
-/** Checks a Hevy key and links it, answering in the chat. The key goes to Hevy and the database, never to Claude. */
-async function linkHevy(chat: ChatContext, key: string, reply: (text: string) => Promise<void>): Promise<void> {
+/**
+ * Checks a Hevy key and links it, answering in the chat. The key goes to Hevy and the database, never to Claude.
+ * `amidText` is a key found among other words, which may turn out not to be a key at all.
+ */
+async function linkHevy(chat: ChatContext, key: string, reply: (text: string) => Promise<void>, amidText = false): Promise<void> {
   if (!isKeyShaped(key)) {
     await reply(`Itu bukan API key Hevy. Salin dari ${KEY_PAGE} lalu kirim: /hevy <api key>`);
     return;
@@ -663,9 +669,11 @@ async function linkHevy(chat: ChatContext, key: string, reply: (text: string) =>
   } catch (err) {
     const rejected = err instanceof HevyError && (err.status === 401 || err.status === 403);
     await reply(
-      rejected
-        ? `API key itu ditolak Hevy. Salin key yang aktif dari ${KEY_PAGE} (perlu Hevy Pro), lalu kirim lagi: /hevy <api key>`
-        : "Hevy tidak bisa dihubungi sekarang, jadi belum terhubung. Coba lagi sebentar lagi.",
+      rejected && amidText
+        ? `Pesanmu berisi kode yang bentuknya seperti API key Hevy, tapi Hevy menolaknya. Untuk berjaga-jaga pesan itu tidak saya proses. Kalau itu bukan API key, kirim lagi tanpa kode itu; kalau memang API key, salin yang aktif dari ${KEY_PAGE} lalu kirim: /hevy <api key>`
+        : rejected
+          ? `API key itu ditolak Hevy. Salin key yang aktif dari ${KEY_PAGE} (perlu Hevy Pro), lalu kirim lagi: /hevy <api key>`
+          : "Hevy tidak bisa dihubungi sekarang, jadi belum terhubung. Coba lagi sebentar lagi.",
     );
   }
 }
