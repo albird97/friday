@@ -385,6 +385,7 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
       syncFullHistory: false,
     });
     const current = sock;
+    if (stopping) stopReceivingNow?.(); // shutdown began while this connection was being set up
     let pairingRequested = false;
 
     current.ev.on("creds.update", saveCreds);
