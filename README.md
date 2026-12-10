@@ -142,7 +142,8 @@ in a group who isn't a contact can set up to 3 one-off reminders for that group,
 - **Scheduled tasks** are instructions Friday carries out when they come due, as if the person who set them up had just
   asked: "every Friday at 5pm, send a poll on who's coming to futsal", "every weekday at 7, a summary of today's news",
   "on the 1st of every month, ask how much was spent on electricity". Each run is a Claude turn, so it costs like a
-  message and counts toward that person's daily limit. Tasks repeat at most hourly, with 10 per person at most.
+  message and counts toward that person's daily limit; a run past that limit is skipped without a word in the chat.
+  Tasks repeat at most hourly, with 10 per person at most.
   A run that finds nothing worth saying (no votes yet, nothing new since what it said last time) sends nothing. They stop when their owner is removed, and they don't run while Friday is stopped (`/stop`).
 
 "What's scheduled?" lists them with their numbers; "cancel #12" stops one. In a group it lists only that group's, and
@@ -343,7 +344,8 @@ the IoT Core service has to be extended every few months in the console):
 Add people with `/add` (or in `ALLOWED_CONTACTS`). `/add` also greets them on WhatsApp, in Indonesian, with what they can use and an example of each. Only the admin sees who else uses Friday: admin commands always answer in the admin's
 private chat (even when sent in a group), and nobody else's conversations include the contact list. Each person gets their own private conversation, reminders and
 memories — others can't see them (though as the host, the data lives on your machine). To protect your bill, everyone
-except the admin is limited to `DAILY_MESSAGE_LIMIT` messages a day (50 by default). People who aren't contacts are
+except the admin is limited to `DAILY_MESSAGE_LIMIT` messages a day (50 by default); a message with nothing to answer
+(a location, a pinned message) doesn't count. People who aren't contacts are
 ignored in private chats; Friday logs their number so you can `/add` them.
 
 The website's "Minta akses" button opens WhatsApp with a sentence already typed. Friday answers that sentence once per

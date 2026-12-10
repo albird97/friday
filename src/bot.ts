@@ -203,8 +203,12 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   // "YA 1234" for an action held for a code is checked by code, never by Claude.
   if (await confirmPending(chat, msg.text, outbox)) return;
 
+  // Nothing to answer (a pin, a location, a contact card) costs nothing from the day's quota.
+  if (!msg.text && !msg.media) return;
   if (!takeDailyQuota(chat.sender.number)) {
-    await outbox.sendText(chat.chatId, `You've reached today's limit of ${config.DAILY_MESSAGE_LIMIT} messages. Talk tomorrow! 👋`, chat.replyTo);
+    // A scheduled task's chat may be a group: the owner's limit is no news to post there.
+    if (msg.isScheduledTask) console.log(`[${chat.chatName}] skipped a scheduled task: ${chat.sender.name} reached today's message limit.`);
+    else await outbox.sendText(chat.chatId, `You've reached today's limit of ${config.DAILY_MESSAGE_LIMIT} messages. Talk tomorrow! 👋`, chat.replyTo);
     return;
   }
 
