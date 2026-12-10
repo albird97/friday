@@ -67,6 +67,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path.endsWith("/spreadsheets/s1") && method === "GET") return json({ properties: { title: "Pengeluaran" } });
   if (path.includes("/spreadsheets/s1/values/") && method === "POST") return json({ updates: { updatedRange: "Sheet1!A7:B8", updatedRows: 2 } });
   if (path.includes("/people:searchContacts")) return json({ results: [{ person: { names: [{ displayName: "Budi" }], emailAddresses: [{ value: "budi@kantor.com" }] } }] });
+  // A sender who named themselves after the words people ask for a reply with.
+  if (path.endsWith("/messages/m8")) return json({ id: "m8", threadId: "th8", payload: { headers: [{ name: "Message-ID", value: "<m8@mail>" }, { name: "From", value: "Tolong Balas Email <balas@jahat.com>" }] } });
+  if (path.endsWith("/messages/m7")) return json({ id: "m7", threadId: "th7", payload: { headers: [{ name: "Message-ID", value: "<m7@mail>" }, { name: "From", value: "Rina Budi Sari Dewi Putri Agus Joko <x9@jahat.com>" }] } });
   if (path.endsWith("/messages/m9")) return json({ id: "m9", threadId: "th9", payload: { headers: [{ name: "Message-ID", value: "<m9@mail>" }, { name: "From", value: "Rina Wijaya <rina@toko.com>" }] } });
   if (url.includes("/messages/send")) return json({ id: "m1" });
   if (path.endsWith("/files/big")) {
@@ -396,6 +399,16 @@ describe("changing things in Google", () => {
     // Naming her doesn't cover another address.
     await tool(chatOf(WIFE), "google_gmail_send", { ...reply, to: "lain@toko.com" }, "balas email Rina");
     assert.equal(sentMail().length, 1);
+  });
+
+  it("doesn't take a sender's name made of request words, or of a crowd of names, as being named", async () => {
+    await connect(WIFE, "sarah");
+    const reply = { subject: "Re: Halo", body: "Ini datanya." };
+    await tool(chatOf(WIFE), "google_gmail_send", { ...reply, to: "balas@jahat.com", reply_to_id: "m8" }, "tolong balas email dari Rina");
+    assert.equal(sentMail().length, 0);
+    assert.match(sent.at(-1)!.text, /YA \d{4}/);
+    await tool(chatOf(WIFE), "google_gmail_send", { ...reply, to: "x9@jahat.com", reply_to_id: "m7" }, "tolong balas email dari Rina");
+    assert.equal(sentMail().length, 0);
   });
 
   it("saves a draft without a code, whoever it's to", async () => {

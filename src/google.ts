@@ -74,7 +74,7 @@ export function maskNumber(number: string): string {
   return digits.length < 8 ? `+${digits}` : `+${digits.slice(0, 4)}${"•".repeat(digits.length - 7)}${digits.slice(-3)}`;
 }
 
-export type GoogleAccount ={ number: string; email: string; scopes: string[] };
+export type GoogleAccount = { number: string; email: string; scopes: string[] };
 
 export function googleAccount(number: string): GoogleAccount | undefined {
   const row = db

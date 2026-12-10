@@ -182,7 +182,7 @@ export function disconnectShopee(number: string, outbox: Outbox): boolean {
 // What Shopee answers a refresh with when the shop's grant itself is over: cancelled, expired, or a refresh token it no
 // longer takes. Anything else (Shopee busy, a rate limit, a page that isn't JSON, a network error) keeps the shop: the
 // next call tries again. Deleting it on a hiccup would make the seller authorize all over again.
-const GONE = /^(error_auth|invalid_acc?ess?_token|invalid_refresh_token|error_invalid_refresh_token)$/i;
+const GONE = /^(error_auth|invalid_acc?e+ss?_token|invalid_refresh_token|error_invalid_refresh_token)$/i;
 const grantGone = (err: unknown) => err instanceof ShopeeError && (GONE.test(err.code) || (err.code === "error_param" && /refresh.?token/i.test(err.message)));
 
 /** The shop's access is over for good, and it was forgotten here. */

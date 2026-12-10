@@ -85,11 +85,21 @@ function parseSender(from: string): Sender | undefined {
   return { address, name: from.replace(/<[^>]*>/, "").replace(/["']/g, "").trim() };
 }
 
+// A sender picks their own display name and address, so one made of the words people use to ask for a reply ("Tolong
+// Balas", balas@…) would count as named in any such request. Those words never name anyone, and a name longer than a
+// real one isn't looked at.
+const REQUEST_WORDS = new Set(
+  ("balas balasan balaskan jawab jawaban kirim kirimkan email emailnya mail surat pesan tolong mohon minta bilang dari untuk kepada yang dan ini itu " +
+    "tadi sudah saja dong reply answer send mail message please from the and that this with for you your info admin noreply").split(" "),
+);
+const NAME_WORDS = 5;
+
 /** Whether the person's message names the sender: a word of their name, or of the address before the @. */
 function namesSender(turn: TurnInfo, sender: Sender): boolean {
   const local = sender.address.split("@")[0];
-  const words = [...sender.name.split(/[^\p{L}\p{N}]+/u), ...local.split(/[._+-]+/), local];
-  return words.some((word) => word.length >= 3 && !/^\d+$/.test(word) && typedByPerson(turn, word));
+  const name = sender.name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const words = [...(name.length <= NAME_WORDS ? name : []), ...local.split(/[._+-]+/), local];
+  return words.some((word) => word.length >= 3 && !/^\d+$/.test(word) && !REQUEST_WORDS.has(word.toLowerCase()) && typedByPerson(turn, word));
 }
 
 /**
