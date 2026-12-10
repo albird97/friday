@@ -117,6 +117,7 @@
     "/stop": "internal",
     "/lanjut": "internal",
     "/backup": "internal",
+    "/dashboard": "internal",
     "/add": "internal",
     "/remove": "internal"
   }

@@ -96,13 +96,23 @@ export function signInLimits() {
     byIp.delete(limitKey(ip));
   }
 
-  return { allowed, failed, succeeded };
+  /** Forgets every wrong try and lifts every block (the admin's /dashboard buka). Returns how many blocks were on. */
+  function clear(now = Date.now()): { addresses: number; everyone: boolean } {
+    const lifted = { addresses: [...byIp.values()].filter((tries) => tries.blockedUntil > now).length, everyone: everyone.blockedUntil > now };
+    byIp.clear();
+    everyone.at = [];
+    everyone.blockedUntil = 0;
+    return lifted;
+  }
+
+  return { allowed, failed, succeeded, clear };
 }
 
 const limits = signInLimits();
 export const loginAllowed = limits.allowed;
 export const noteFailure = limits.failed;
 export const noteSuccess = limits.succeeded;
+export const clearSignInBlocks = limits.clear;
 
 export type LoginResult = "ok" | "wrong" | "blocked";
 const LOGINS_KEPT = 500; // as pruneMonitor keeps; also here, so a flood of tries can't grow the table until then
@@ -114,14 +124,27 @@ export function recordLogin(result: LoginResult, ip: string, agent: string, at =
 
 const TRUSTED_FOR_MS = 30 * DAY;
 
-/** Whether this address has signed in successfully in the last 30 days, or still has a session. */
+// Where each address (by limitKey, so a phone whose IPv6 address rotates within its /64 stays itself) last signed in
+// successfully: what the everyone-block spares. Not read from admin_logins, which keeps only its last 500 rows: a flood
+// of refused tries from many addresses would push the admin's sign-in out of it. Only a right password writes here.
+db.exec("CREATE TABLE IF NOT EXISTS admin_trusted (key TEXT PRIMARY KEY, last_ok INTEGER NOT NULL)");
+const trust = db.prepare("INSERT INTO admin_trusted (key, last_ok) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET last_ok = MAX(last_ok, excluded.last_ok)");
+
+function noteTrusted(ip: string, now: number): void {
+  trust.run(limitKey(ip), now);
+  db.prepare("DELETE FROM admin_trusted WHERE last_ok <= ?").run(now - TRUSTED_FOR_MS);
+}
+
+// Sign-ins from before this table existed still count; then whatever has aged out goes.
+for (const { ip, at } of db.prepare("SELECT ip, at FROM admin_logins WHERE result = 'ok'").all() as { ip: string; at: number }[]) trust.run(limitKey(ip), at);
+db.prepare("DELETE FROM admin_trusted WHERE last_ok <= ?").run(Date.now() - TRUSTED_FOR_MS);
+
+/** Whether this address (or its IPv6 /64) has signed in successfully in the last 30 days, or still has a session. */
 function signedInBefore(ip: string, now: number): boolean {
-  return !!db
-    .prepare(
-      `SELECT 1 FROM admin_sessions WHERE ip = ? AND expires_at > ?
-       UNION ALL SELECT 1 FROM admin_logins WHERE ip = ? AND result = 'ok' AND at > ? LIMIT 1`,
-    )
-    .get(ip, now, ip, now - TRUSTED_FOR_MS);
+  const key = limitKey(ip);
+  if (db.prepare("SELECT 1 FROM admin_trusted WHERE key = ? AND last_ok > ?").get(key, now - TRUSTED_FOR_MS)) return true;
+  const sessions = db.prepare("SELECT ip FROM admin_sessions WHERE expires_at > ?").all(now) as { ip: string }[]; // 20 at most
+  return sessions.some((session) => limitKey(session.ip) === key);
 }
 
 // A blocked address is logged once a minute at most: a flood of refused tries would otherwise push the real sign-ins
@@ -160,6 +183,7 @@ export function signIn({ username, password, ip, agent }: SignIn): Promise<SignI
     }
     noteSuccess(ip);
     recordLogin("ok", ip, agent);
+    noteTrusted(ip, Date.now());
     return { result: "ok", session: startSession(ip, agent) };
   });
   queue = run.catch(() => {});

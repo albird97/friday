@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { handleAccessRequest } from "./access.js";
+import { clearSignInBlocks } from "./admin/auth.js";
 import { respond } from "./agent.js";
 import { announce, announcementNotes } from "./announce.js";
 import { config } from "./config.js";
@@ -199,6 +200,7 @@ export const ADMIN_HELP = [
   "/stop — darurat: Friday diam di semua chat",
   "/lanjut — nyalakan lagi setelah /stop",
   "/backup — kirim cadangan database",
+  "/dashboard buka — buka blokir masuk dashboard setelah terlalu banyak salah password (dari chat pribadi)",
 ];
 
 /** Slash commands handled without Claude. Returns false for unknown commands, which go to Claude as text. */
@@ -537,6 +539,23 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       } finally {
         fs.rmSync(file, { force: true });
       }
+      return true;
+    }
+    case "/dashboard": {
+      // The admin is signed in on WhatsApp already: a way back into a dashboard locked by someone guessing passwords,
+      // without SSH or a restart. Only from their private chat, where nobody else sees it was needed.
+      if (!admin) return false;
+      if (chat.isGroup || args[0]?.toLowerCase() !== "buka") {
+        await toAdmin("Kirim dari chat pribadi ini: /dashboard buka — membuka blokir masuk dashboard setelah terlalu banyak salah password.");
+        return true;
+      }
+      const lifted = clearSignInBlocks();
+      const what = [lifted.addresses > 0 && `${lifted.addresses} IP`, lifted.everyone && "jeda untuk semua IP baru"].filter(Boolean).join(" dan ");
+      await toAdmin(
+        what
+          ? `🔓 Blokir masuk dashboard dibuka (${what}). Silakan masuk lagi sekarang. Kalau percobaan salah password berlanjut, blokirnya bisa muncul lagi; ganti password kalau curiga.`
+          : "🔓 Tidak ada blokir masuk dashboard saat ini. Hitungan salah password sudah dikosongkan.",
+      );
       return true;
     }
     case "/add": {

@@ -169,6 +169,7 @@ Not listed in `/help` (admin only; answers always go to the admin's private chat
 | `/lanjut` | Undo `/stop` |
 | `/style [chill \| formal \| funny \| ngeyel \| normal]` | How Friday talks in this chat (group or private). `ngeyel` is devil's advocate: it argues against whatever is said, but still does tasks properly, never invents facts, answers in one voice (no separate "serious" part) and on health, safety, legal and money always argues for the careful side. Takes effect from the next message; `/style` alone shows the current one |
 | `/backup` | Send the admin a copy of Friday's database (contacts, memories, reminders, polls, conversations, usage; not the WhatsApp login) |
+| `/dashboard buka` | *(private chat)* Lift every [dashboard](#dashboard) sign-in block (an address's, and the pause on new addresses) and forget the wrong tries counted so far, for when someone guessing passwords has locked the admin out |
 
 ## Dashboard
 
@@ -225,9 +226,10 @@ version.
 
 Sign-ins last 7 days of inactivity, 30 at most, in an HttpOnly, SameSite=Strict cookie, over HTTPS only (HSTS). Five
 wrong tries from one address (an IPv6 /64 counts as one) block it for 15 minutes, and 30 from anywhere pause sign-ins
-from new addresses for 15 minutes; addresses that signed in before still get in. The admin gets a WhatsApp message on
-each sign-in, and on blocks the first at once and the rest summed up once an hour. Forms carry a per-session token and
-must come from the dashboard's own address.
+from new addresses for 15 minutes; addresses (or IPv6 /64s) that signed in within the last 30 days still get in. The
+admin gets a WhatsApp message on each sign-in, and on blocks the first at once and the rest summed up once an hour.
+Locked out anyway? Send `/dashboard buka` to Friday in your private chat to lift every block. Forms carry a
+per-session token and must come from the dashboard's own address.
 
 For a panel of the admin's own outside Friday, `GET /admin/api/usage` answers today's tokens for everyone as JSON
 (`token_total`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, estimated `dollars`) to a
