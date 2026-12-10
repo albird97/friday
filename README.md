@@ -325,8 +325,22 @@ Each contact links their own Google account by sending `/google` in their privat
 YouTube is a second step, `/google youtube`, because Google won't ask for it on the same screen as Drive files.
 Friday then works with that person's Calendar, Tasks, Gmail, Drive, Docs, Sheets, Slides, Forms, Contacts and YouTube,
 only in their private chat. The account is found from the sender's number, so nobody can reach someone else's.
-Everything runs straight away, without confirmation codes; after a change (an email sent, an event added) Friday's code
-sends them exactly what was done. Tokens are encrypted with `GOOGLE_TOKEN_KEY`.
+Everything runs straight away, without confirmation codes; after a change (an email sent, an event added or deleted)
+Friday's code sends them exactly what was done, built from what Google answered rather than from Claude's words.
+
+The exception is mail and invitations to someone the person didn't choose, since an email, file or web page Claude
+read could have put the address there. `google_gmail_send`, and calendar events with attendees, go at once to an
+address the person typed in that message, their own Google address, or one `google_contacts_search` found for them in
+the last 30 minutes; a reply also goes at once to the original sender when the person's message names them (a word of
+the sender's name or address). Any other recipient gets nothing until the person answers Friday's "Balas *YA 1234*"
+message, which shows the recipient, subject and start of the mail (or the event's title, time and attendees). Drafts
+never need a code. Long lists (calendar 50 events, tasks 100, Drive search 15, YouTube subscriptions 50) tell Claude
+when they were cut, and `google_drive_read` downloads only the first 256 KB of a plain text file.
+
+The link `/google` sends opens a Friday page first (`/oauth/google/start/…`), which shows the WhatsApp number (middle
+digits hidden) and contact name the account will be linked to, and says to close it if that isn't you, so a forwarded
+link can't quietly attach someone else's account. Google's consent screen comes after a click, with PKCE. Spotify and
+Shopee links work the same way. Tokens are encrypted with `GOOGLE_TOKEN_KEY`.
 
 On the server, after pointing the domain's DNS at it and creating a Web OAuth client in the Google Cloud project:
 
@@ -381,7 +395,8 @@ Each contact links their own Spotify with `/spotify`, and `/spotify putus` ends 
 tracks, liked songs and recent plays, and makes private playlists in their account. Spotify gives new apps no
 recommendations, so Claude picks the songs and `spotify_search` turns each pick into a real track; playlists only get
 tracks search returned. For a joint playlist, a person allows someone with `/spotify bareng <name>` (and
-`/spotify stop <name>` takes it back); only then can that someone's Friday read their taste.
+`/spotify stop <name>` takes it back); only then can that someone's Friday read their taste. When two contacts share a
+name, Friday lists them with masked numbers and asks for the number instead of picking one.
 
 Spotify's development mode needs the app owner to have Premium and allows 5 people, each added by their Spotify email
 under User Management in the dashboard. The app's redirect URI is `https://<domain>/oauth/spotify/callback`. Then:
@@ -401,6 +416,9 @@ writes to Shopee, and asks for no buyer names or addresses.
 This is Friday's own Shopee Open Platform app, not onehub's: a shop authorizing onehub's app would reach onehub's
 webhooks and back office. Shopee has no `state` parameter, so the redirect `https://<domain>/oauth/shopee/callback/<state>`
 carries it, and Shopee rotates the refresh token on every refresh, so both tokens live encrypted in `shopee_shops`.
+Friday signs the link to Shopee when the person clicks through its start page, since Shopee refuses old signatures. A
+shop is forgotten only when Shopee says its grant is over (and the seller is told on WhatsApp); a busy Shopee, a rate
+limit or an odd answer keeps it, and the next question tries again.
 
 On open.shopee.com, create the app for serving many sellers (not "Seller In House System", which only takes your own
 shops), set the redirect domain to `https://<domain>`, and leave the PII declaration off. Then, on the server:

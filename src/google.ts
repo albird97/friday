@@ -1,7 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { config } from "./config.js";
 import { db } from "./db.js";
-import { expireSession, deleteSession } from "./session.js";
+import { deletePrivateSessions, expirePrivateSessions } from "./session.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // Each contact links their own Google account from their private chat, so Friday acts on that person's calendar, mail
@@ -65,7 +65,16 @@ export function decrypt(stored: string): string {
   return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
 }
 
-export type GoogleAccount = { number: string; email: string; scopes: string[] };
+/**
+ * A WhatsApp number with its middle digits hidden ("+6282••••••222"), for pages and lists that show whose something
+ * is without giving the whole number away. "•", not "*", which WhatsApp reads as bold.
+ */
+export function maskNumber(number: string): string {
+  const digits = number.replace(/\D/g, "");
+  return digits.length < 8 ? `+${digits}` : `+${digits.slice(0, 4)}${"•".repeat(digits.length - 7)}${digits.slice(-3)}`;
+}
+
+export type GoogleAccount ={ number: string; email: string; scopes: string[] };
 
 export function googleAccount(number: string): GoogleAccount | undefined {
   const row = db
@@ -76,19 +85,46 @@ export function googleAccount(number: string): GoogleAccount | undefined {
 
 // --- Linking an account --------------------------------------------------------------------------------------------
 
-/** A one-time link to Google's consent screen, tied to this person's number. */
+/**
+ * A one-time link for this person's number. It opens Friday's own page first (web.ts), which shows whose WhatsApp the
+ * account will be linked to before going on to Google, so someone a link was forwarded to can see it isn't theirs.
+ */
 export function connectLink(number: string, grant: Grant = "main", now = Date.now()): string {
   const state = randomBytes(24).toString("base64url");
   db.prepare("DELETE FROM google_links WHERE number = ? OR created_at < ?").run(number, now - LINK_MINUTES * 60_000);
   db.prepare("INSERT INTO google_links (state, number, kind, created_at) VALUES (?, ?, ?, ?)").run(state, number, grant, now);
+  return `${config.PUBLIC_URL}/oauth/google/start/${state}`;
+}
+
+function validLink(state: string, now: number): { number: string; kind: Grant } | undefined {
+  const link = db.prepare("SELECT number, kind, created_at FROM google_links WHERE state = ?").get(state) as { number: string; kind: Grant; created_at: number } | undefined;
+  return link && now - link.created_at <= LINK_MINUTES * 60_000 ? link : undefined;
+}
+
+/** Whose number a link that is still valid links an account to, and what it links. */
+export function pendingLink(state: string, now = Date.now()): { number: string; what: string } | undefined {
+  const link = validLink(state, now);
+  return link && { number: link.number, what: link.kind === "youtube" ? "YouTube" : "akun Google" };
+}
+
+// PKCE without storing anything more: the verifier is worked out from the state with GOOGLE_TOKEN_KEY, which only
+// Friday has, so a code caught on its way back is no use to anyone else.
+const verifier = (state: string) => createHmac("sha256", key()).update(`pkce:${state}`).digest("base64url");
+
+/** Google's consent screen, for a link that is still valid. */
+export function authUrl(state: string, now = Date.now()): string | undefined {
+  const link = validLink(state, now);
+  if (!link) return undefined;
   const params = new URLSearchParams({
     client_id: config.GOOGLE_CLIENT_ID,
     redirect_uri: redirectUri(),
     response_type: "code",
-    scope: GRANT_SCOPES[grant].join(" "),
+    scope: GRANT_SCOPES[link.kind].join(" "),
     access_type: "offline",
     prompt: "consent",
     state,
+    code_challenge: createHash("sha256").update(verifier(state)).digest("base64url"),
+    code_challenge_method: "S256",
   });
   return `${AUTH_URL}?${params}`;
 }
@@ -102,7 +138,7 @@ export function connectMessage(number: string, adminName: string): string {
       "*Sebelum setuju, perlu kamu tahu:*",
       `- Isi yang dibaca ${config.BOT_NAME} dikirim ke Claude (Anthropic) untuk diproses.`,
       `- Isinya tersimpan sementara di riwayat chat, di server yang dikelola ${adminName}.`,
-      `- Yang kamu minta, seperti kirim email atau ubah acara, langsung dijalankan, dan ${config.BOT_NAME} mengirim apa yang dilakukan.`,
+      `- Yang kamu minta, seperti kirim email atau ubah acara, langsung dijalankan, dan ${config.BOT_NAME} mengirim apa yang dilakukan. Email atau undangan ke alamat yang tidak kamu tulis sendiri atau cari di kontakmu menunggu kode konfirmasi darimu dulu.`,
       "- Kamu bisa memutus akses kapan saja dengan /google putus.",
     ].join("\n"),
     `Kebijakan privasi: ${config.PUBLIC_URL}/privacy`,
@@ -143,13 +179,15 @@ export async function finishConnect(state: string, code: string | undefined, out
     await outbox.sendText(chatId, "Akun Google tidak jadi dihubungkan. Kirim /google kalau berubah pikiran.");
     return { ok: false, title: "Tidak jadi dihubungkan", text: "Tidak ada akses yang diberikan. Kamu bisa menutup halaman ini." };
   }
+  // Tools and the system prompt are fixed for a session, in each private chat with them (one may be keyed by LID).
+  const restart = () => expirePrivateSessions(link.number, outbox);
   try {
-    const token = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri() });
+    const token = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri(), code_verifier: verifier(state) });
     if (!token.refresh_token) throw new GoogleAuthError("no refresh token");
     if (link.kind === "youtube") {
       db.prepare("INSERT OR REPLACE INTO google_youtube (number, refresh_token, connected_at) VALUES (?, ?, ?)").run(link.number, encrypt(token.refresh_token), now);
       tokens.delete(tokenKey(link.number, "youtube"));
-      expireSession(chatId);
+      restart();
       await outbox.sendText(chatId, `✅ YouTube terhubung.\nCoba tulis: "Carikan video cara ganti oli motor"`);
       return { ok: true, title: "YouTube terhubung", text: `Kamu bisa kembali ke WhatsApp dan melanjutkan chat dengan ${config.BOT_NAME}.` };
     }
@@ -163,7 +201,7 @@ export async function finishConnect(state: string, code: string | undefined, out
       now,
     );
     tokens.delete(tokenKey(link.number, "main"));
-    expireSession(chatId); // tools and the system prompt are fixed for a session
+    restart();
     await outbox.sendText(chatId, `✅ Akun Google terhubung: ${email}\nCoba tulis: "Besok aku ada acara apa?"`);
     return { ok: true, title: "Akun Google terhubung", text: `Kamu bisa kembali ke WhatsApp dan melanjutkan chat dengan ${config.BOT_NAME}.` };
   } catch (err) {
@@ -173,19 +211,30 @@ export async function finishConnect(state: string, code: string | undefined, out
   }
 }
 
-/** Forgets the account and asks Google to end the access too. Also clears the chat history that may hold Google data. */
-export async function disconnect(number: string, chatId: string): Promise<boolean> {
+/**
+ * Forgets the account and asks Google to end the access too. Also clears the history of each private chat with them,
+ * which may hold Google data.
+ */
+export async function disconnect(number: string, outbox: Outbox): Promise<boolean> {
   const row = db.prepare("DELETE FROM google_accounts WHERE number = ? RETURNING refresh_token").get(number) as { refresh_token: string } | undefined;
   const youtube = db.prepare("DELETE FROM google_youtube WHERE number = ? RETURNING refresh_token").get(number) as { refresh_token: string } | undefined;
   tokens.delete(tokenKey(number, "main"));
   tokens.delete(tokenKey(number, "youtube"));
   if (!row && !youtube) return false;
-  deleteSession(chatId);
+  deletePrivateSessions(number, outbox);
   for (const { refresh_token } of [row, youtube].filter((r) => r !== undefined)) {
+    let token: string;
+    try {
+      token = decrypt(refresh_token);
+    } catch {
+      // Stored under another GOOGLE_TOKEN_KEY: forgotten all the same, which is what /google putus promised.
+      console.warn("Couldn't decrypt a Google token to revoke it; it was forgotten here anyway.");
+      continue;
+    }
     await fetch(REVOKE_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: decrypt(refresh_token) }),
+      body: new URLSearchParams({ token }),
       signal: AbortSignal.timeout(20_000),
     }).catch(() => console.warn("Couldn't reach Google to revoke a token; it was forgotten here anyway."));
   }
@@ -217,7 +266,16 @@ async function accessToken(number: string, grant: Grant, now = Date.now()): Prom
   }
 }
 
-export type GoogleRequest = { grant?: Grant; method?: string; query?: Record<string, string | number | boolean | undefined>; json?: unknown; body?: Buffer | string; contentType?: string; text?: boolean };
+export type GoogleRequest = {
+  grant?: Grant;
+  method?: string;
+  query?: Record<string, string | number | boolean | undefined>;
+  json?: unknown;
+  body?: Buffer | string;
+  contentType?: string;
+  text?: boolean;
+  headers?: Record<string, string>;
+};
 
 /** One authenticated call as this person. Returns parsed JSON, or text with `text: true`. */
 export async function google<T = any>(number: string, url: string, req: GoogleRequest = {}): Promise<T> {
@@ -227,7 +285,7 @@ export async function google<T = any>(number: string, url: string, req: GoogleRe
   const contentType = req.json === undefined ? req.contentType : "application/json";
   const res = await fetch(target, {
     method: req.method ?? "GET",
-    headers: { Authorization: `Bearer ${await accessToken(number, req.grant ?? "main")}`, ...(contentType && { "Content-Type": contentType }) },
+    headers: { ...req.headers, Authorization: `Bearer ${await accessToken(number, req.grant ?? "main")}`, ...(contentType && { "Content-Type": contentType }) },
     body,
     signal: AbortSignal.timeout(30_000),
   });

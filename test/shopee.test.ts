@@ -6,16 +6,19 @@ import { handleIncoming, type Incoming } from "../src/bot.js";
 import { db } from "../src/db.js";
 import { decrypt } from "../src/google.js";
 import { buildSystemPrompt } from "../src/prompt.js";
+import { loadSession, saveSession } from "../src/session.js";
 import { dayRange, shopeeShops, shopeeTools } from "../src/shopee.js";
 import { runTool } from "../src/tools.js";
 import type { ChatContext, Outbox } from "../src/types.js";
 import { handleWeb } from "../src/web.js";
+import { followLink, startPath } from "./links.js";
 
 type Sent = { chatId: string; text: string };
 type Call = { path: string; query: URLSearchParams; body: any };
 let sent = [] as Sent[];
 let calls = [] as Call[];
 let refreshError = "";
+let refreshReply: (() => Response) | undefined;
 
 const outbox: Outbox = {
   async sendText(chatId, text) {
@@ -45,6 +48,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     case "/api/v2/auth/token/get":
       return json({ error: "", access_token: `access-${body.code}`, refresh_token: `refresh-${body.code}`, expire_in: 14400 });
     case "/api/v2/auth/access_token/get":
+      if (refreshReply) return refreshReply();
       if (refreshError) return json({ error: refreshError, message: "Invalid refresh_token." }, 403);
       await new Promise((resolve) => setTimeout(resolve, 5));
       return json({ error: "", access_token: `access-after-${body.refresh_token}`, refresh_token: `next-${body.refresh_token}`, expire_in: 14400 });
@@ -77,6 +81,20 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       });
     case "/api/v2/payment/get_escrow_list":
       return json({ error: "", response: { escrow_list: [{ order_sn: "2611010002BBBB", payout_amount: 180_000, escrow_release_time: day("2026-10-05") }], more: false } });
+    case "/api/v2/payment/get_escrow_detail_batch":
+      return json({
+        error: "",
+        response: [
+          {
+            escrow_detail: {
+              order_sn: body.order_sn_list[0],
+              buyer_user_name: "pembeli_rahasia",
+              buyer_payment_info: { buyer_payment_method: "ShopeePay" },
+              order_income: { original_price: 120_000, commission_fee: 6_000, service_fee: 4_000, escrow_amount: 110_000, buyer_user_name_extra: "x" },
+            },
+          },
+        ],
+      });
     case "/api/v2/payment/get_income_overview":
       return json({ error: "", response: { total_income: { pending_amount: 50_000, released_amount: 180_000 } } });
     default:
@@ -92,7 +110,7 @@ const tool = (chat: ChatContext, name: string, input: unknown) => runTool(name, 
 /** Sends /shopee, then comes back from Shopee the way its redirect would. */
 async function connect(who: { name: string; number: string }, query: string) {
   await say(chatOf(who), "/shopee");
-  const link = new URL(sent.at(-1)!.text.match(/https:\/\/partner\.shopeemobile\.com\S+/)![0]);
+  const link = await followLink(sent.at(-1)!.text, "shopee", outbox);
   const redirect = new URL(link.searchParams.get("redirect")!);
   return { link, redirect, page: await handleWeb("GET", `${redirect.pathname}?${query}`, outbox) };
 }
@@ -102,6 +120,7 @@ beforeEach(() => {
   sent = [] as Sent[];
   calls = [] as Call[];
   refreshError = "";
+  refreshReply = undefined;
 });
 
 describe("linking a Shopee shop", () => {
@@ -177,7 +196,7 @@ describe("reading the shop", () => {
     await say(chatOf(WIFE), "/shopee");
     assert.match(sent.at(-1)!.text, /Toko Shopee terhubung/);
     await say(chatOf(WIFE), "/shopee tambah");
-    const redirect = new URL(new URL(sent.at(-1)!.text.match(/https:\/\/partner\.shopeemobile\.com\S+/)![0]).searchParams.get("redirect")!);
+    const redirect = new URL((await followLink(sent.at(-1)!.text, "shopee", outbox)).searchParams.get("redirect")!);
     await handleWeb("GET", `${redirect.pathname}?code=kedua&shop_id=777`, outbox);
     assert.equal(shopeeShops(WIFE.number).length, 2);
     const unsure = await tool(chatOf(WIFE), "shopee_orders", { from: "2026-10-01", to: "2026-10-02" });
@@ -218,5 +237,95 @@ describe("Shopee's tokens", () => {
     const gone = await tool(chatOf(WIFE), "shopee_income", { from: "2026-10-01", to: "2026-10-02" });
     assert.match(gone.content, /send \/shopee to connect again/);
     assert.deepEqual(shopeeShops(WIFE.number), []);
+  });
+
+  it("keeps the shop through a rate limit or a page that isn't JSON", async () => {
+    await connect(WIFE, "code=sarah&shop_id=555");
+    expire();
+    for (const reply of [() => json({ error: "error_too_many_request", message: "Too many requests." }, 429), () => new Response("<html>429</html>", { status: 429 }), () => new Response("Forbidden", { status: 403 })]) {
+      refreshReply = reply;
+      const result = await tool(chatOf(WIFE), "shopee_income", { from: "2026-10-01", to: "2026-10-02" });
+      assert.equal(result.isError, true);
+      assert.match(result.content, /still connected/);
+      assert.equal(shopeeShops(WIFE.number).length, 1);
+    }
+    assert.ok(!sent.some((s) => /sudah berakhir/.test(s.text)), "the seller isn't told it's over");
+    refreshReply = undefined;
+    assert.equal((await tool(chatOf(WIFE), "shopee_income", { from: "2026-10-01", to: "2026-10-02" })).isError, false, "works once Shopee does");
+  });
+
+  it("tells the seller on WhatsApp, once, when the access is really gone", async () => {
+    await connect(WIFE, "code=sarah&shop_id=555");
+    expire();
+    refreshError = "error_auth";
+    sent = [];
+    await Promise.all([1, 2, 3].map(() => tool(chatOf(WIFE), "shopee_income", { from: "2026-10-01", to: "2026-10-02" })));
+    const notices = sent.filter((s) => /sudah berakhir/.test(s.text));
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].chatId, chatOf(WIFE).chatId);
+    assert.match(notices[0].text, /Toko access-sarah.*\/shopee/s);
+  });
+
+  it("recovers after a refresh that fails before it reaches Shopee", async () => {
+    await connect(WIFE, "code=sarah&shop_id=555");
+    expire();
+    const good = (db.prepare("SELECT refresh_token FROM shopee_shops WHERE number = ?").get(WIFE.number) as { refresh_token: string }).refresh_token;
+    db.prepare("UPDATE shopee_shops SET refresh_token = 'not-a-ciphertext'").run();
+    assert.equal((await tool(chatOf(WIFE), "shopee_income", { from: "2026-10-01", to: "2026-10-02" })).isError, true);
+    assert.equal(shopeeShops(WIFE.number).length, 1);
+    db.prepare("UPDATE shopee_shops SET refresh_token = ?").run(good);
+    const fixed = await tool(chatOf(WIFE), "shopee_income", { from: "2026-10-01", to: "2026-10-02" });
+    assert.equal(fixed.isError, false, "no failed refresh left behind for later calls");
+  });
+});
+
+describe("Shopee's start page and links", () => {
+  it("shows whose number the shop will be linked to, and signs Shopee's link only on the click", async () => {
+    await say(chatOf(WIFE), "/shopee");
+    assert.ok(!sent.at(-1)!.text.includes("partner.shopeemobile.com"), "the message has Friday's link, not Shopee's");
+    const start = startPath(sent.at(-1)!.text, "shopee");
+    const page = await handleWeb("GET", start, outbox);
+    assert.equal(page.status, 200);
+    assert.equal(page.location, undefined);
+    assert.match(page.html, /Hubungkan toko Shopee/);
+    assert.match(page.html, /\+6282•+222/);
+
+    // Eight minutes later the link still works, with a signature made now: Shopee refuses old ones.
+    db.prepare("UPDATE shopee_links SET created_at = created_at - ?").run(8 * 60_000);
+    const go = await handleWeb("GET", start.replace("/start/", "/go/"), outbox);
+    assert.equal(go.status, 303);
+    const signedAt = Number(new URL(go.location!).searchParams.get("timestamp"));
+    assert.ok(Math.abs(signedAt - Date.now() / 1000) < 5);
+
+    db.prepare("UPDATE shopee_links SET created_at = created_at - ?").run(3 * 60_000);
+    assert.equal((await handleWeb("GET", start.replace("/start/", "/go/"), outbox)).status, 400, "expired after 10 minutes");
+  });
+
+  it("starts over every private chat with them on linking, and forgets them on unlinking", async () => {
+    const lid = "209999999999997@lid";
+    db.prepare("INSERT INTO turns (at, day, chat_id, chat_name, number, name, ms, outcome) VALUES (?, '2026-12-10', ?, 'x', ?, 'x', 1, 'ok')").run(Date.now(), lid, WIFE.number);
+    try {
+      saveSession(lid, { system: "s", messages: [{ role: "user", content: "hi" }], tokens: 1, updatedAt: Date.now() });
+      await connect(WIFE, "code=sarah&shop_id=555");
+      assert.equal(loadSession(lid)?.updatedAt, 0);
+      await say(chatOf(WIFE), "/shopee putus");
+      assert.equal(loadSession(lid), undefined);
+    } finally {
+      db.prepare("DELETE FROM turns WHERE chat_id = ?").run(lid);
+      db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(lid);
+    }
+  });
+});
+
+describe("one order", () => {
+  it("gives the order and its income field by field, without the buyer's name", async () => {
+    await connect(WIFE, "code=sarah&shop_id=555");
+    const result = await tool(chatOf(WIFE), "shopee_order", { order_sn: "2611010001AAAA" });
+    assert.equal(result.isError, false, result.content);
+    assert.match(result.content, /Order 2611010001AAAA \| READY_TO_SHIP/);
+    assert.match(result.content, /Barang of access-sarah \(Merah\) ×2/);
+    assert.match(result.content, /commission_fee: Rp6\.000/);
+    assert.match(result.content, /escrow_amount: Rp110\.000/);
+    assert.doesNotMatch(result.content, /pembeli_rahasia|ShopeePay|buyer_user_name/);
   });
 });

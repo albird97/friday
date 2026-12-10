@@ -285,7 +285,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       }
       const account = googleAccount(chat.sender.number);
       if (args[0]?.toLowerCase() === "putus") {
-        const gone = await disconnect(chat.sender.number, chat.chatId);
+        const gone = await disconnect(chat.sender.number, outbox);
         await reply(gone ? "✅ Akses Google diputus, dan riwayat chat ini dihapus dari server." : "Belum ada akun Google yang terhubung.");
       } else if (args[0]?.toLowerCase() === "youtube") {
         await reply(account ? youtubeMessage(chat.sender.number) : "Hubungkan akun Google dulu dengan /google, lalu kirim /google youtube.");
@@ -334,7 +334,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       const action = args[0]?.toLowerCase();
       const who = args.slice(1).join(" ");
       if (action === "putus") {
-        const gone = disconnectSpotify(chat.sender.number, chat.chatId);
+        const gone = disconnectSpotify(chat.sender.number, outbox);
         await reply(gone ? "✅ Spotify diputus, izin playlist bareng dicabut, dan riwayat chat ini dihapus dari server. Untuk mencabut dari sisi Spotify juga: spotify.com/account/apps" : "Belum ada Spotify yang terhubung.");
       } else if (action === "bareng" && who) {
         await reply(await share(chat.sender, who, outbox));
@@ -367,7 +367,7 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       const shops = shopeeShops(chat.sender.number);
       const action = args[0]?.toLowerCase();
       if (action === "putus") {
-        const gone = disconnectShopee(chat.sender.number, chat.chatId);
+        const gone = disconnectShopee(chat.sender.number, outbox);
         await reply(gone ? `✅ Toko Shopee diputus, dan riwayat chat ini dihapus dari server. Untuk mencabut izinnya dari sisi Shopee juga, buka link ini dan login dengan akun toko:\n${cancelLink()}` : "Belum ada toko Shopee yang terhubung.");
       } else if (action === "tambah" || !shops.length) {
         await reply(shopeeConnectMessage(chat.sender.number, allContacts()[0]?.name ?? "admin"));
@@ -580,11 +580,11 @@ async function runCommand(msg: Incoming, outbox: Outbox): Promise<boolean> {
       if (!admin) return false;
       const result = removeContact(args.join(" "));
       if (result.removed) {
-        await disconnect(result.removed.number, outbox.chatIdFor(result.removed.number));
+        await disconnect(result.removed.number, outbox);
         disconnectHevy(result.removed.number, outbox.chatIdFor(result.removed.number));
         leaveGroupWorkouts(result.removed.number);
-        disconnectSpotify(result.removed.number, outbox.chatIdFor(result.removed.number));
-        disconnectShopee(result.removed.number, outbox.chatIdFor(result.removed.number));
+        disconnectSpotify(result.removed.number, outbox);
+        disconnectShopee(result.removed.number, outbox);
         db.prepare("DELETE FROM spotify_shares WHERE partner = ?").run(result.removed.number);
       }
       await toAdmin(result.removed ? `Removed ${result.removed.name}.` : (result.error ?? "Couldn't remove that contact."));

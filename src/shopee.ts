@@ -5,7 +5,7 @@ import { config } from "./config.js";
 import { db } from "./db.js";
 import { clip as cutText } from "./format.js";
 import { decrypt, encrypt } from "./google.js";
-import { expireSession, deleteSession } from "./session.js";
+import { deletePrivateSessions, expirePrivateSessions } from "./session.js";
 import { formatDateTime } from "./time.js";
 import type { ChatContext, Outbox } from "./types.js";
 
@@ -76,12 +76,27 @@ async function send<T>(url: string, init: RequestInit = {}): Promise<T> {
 
 // --- Linking a shop ------------------------------------------------------------------------------------------------
 
-/** Shopee's authorization page. Shopee has no state parameter, so the redirect address carries ours. */
+/** A one-time link for this person's number, to Friday's page that shows whose WhatsApp it links to (web.ts). */
 export function connectLink(number: string, at = Date.now()): string {
   const state = randomBytes(24).toString("base64url");
   db.prepare("DELETE FROM shopee_links WHERE number = ? OR created_at < ?").run(number, at - LINK_MINUTES * 60_000);
   db.prepare("INSERT INTO shopee_links (state, number, created_at) VALUES (?, ?, ?)").run(state, number, at);
-  return signedUrl("/api/v2/shop/auth_partner", { redirect: redirectUri(state) });
+  return `${config.PUBLIC_URL}/oauth/shopee/start/${state}`;
+}
+
+/** Whose number a link that is still valid links a shop to. */
+export function pendingLink(state: string, at = Date.now()): { number: string; what: string } | undefined {
+  const link = db.prepare("SELECT number, created_at FROM shopee_links WHERE state = ?").get(state) as { number: string; created_at: number } | undefined;
+  return link && at - link.created_at <= LINK_MINUTES * 60_000 ? { number: link.number, what: "toko Shopee" } : undefined;
+}
+
+/**
+ * Shopee's authorization page, for a link that is still valid. Signed when the person clicks through, not when the
+ * link was sent: Shopee refuses a signature more than a few minutes old. Shopee has no state parameter, so the
+ * redirect address carries ours.
+ */
+export function authUrl(state: string, at = Date.now()): string | undefined {
+  return pendingLink(state, at) && signedUrl("/api/v2/shop/auth_partner", { redirect: redirectUri(state) });
 }
 
 /** Shopee's page for ending the access from their side. */
@@ -145,7 +160,7 @@ export async function finishConnect(
       "INSERT OR REPLACE INTO shopee_shops (number, shop_id, name, access_token, access_expires, refresh_token, connected_at) VALUES (?, ?, ?, '', 0, '', ?)",
     ).run(link.number, shopId, name, at);
     saveTokens(link.number, shopId, token);
-    expireSession(chatId); // tools and the system prompt are fixed for a session
+    expirePrivateSessions(link.number, outbox); // tools and the system prompt are fixed for a session, in each private chat
     await outbox.sendText(chatId, `✅ Toko Shopee terhubung: ${name}\nCoba tulis: "Ada berapa pesanan yang belum dikirim hari ini?"`);
     return { ok: true, title: "Toko Shopee terhubung", text: `Kamu bisa kembali ke WhatsApp dan melanjutkan chat dengan ${config.BOT_NAME}.` };
   } catch (err) {
@@ -155,22 +170,35 @@ export async function finishConnect(
   }
 }
 
-/** Forgets every shop this person linked, and clears the chat history that may hold their shop's data. */
-export function disconnectShopee(number: string, chatId: string): boolean {
+/** Forgets every shop this person linked, and clears the history of each private chat, which may hold shop data. */
+export function disconnectShopee(number: string, outbox: Outbox): boolean {
   const gone = db.prepare("DELETE FROM shopee_shops WHERE number = ?").run(number).changes > 0;
-  if (gone) deleteSession(chatId);
+  if (gone) deletePrivateSessions(number, outbox);
   return gone;
 }
 
 // --- Calling Shopee ------------------------------------------------------------------------------------------------
 
-// Shopee answers these when it's busy; anything else on a refresh means the access is gone.
-const PASSING = /^(error_server|error_busy|error_inner|error_network|HTTP 5\d\d)/;
+// What Shopee answers a refresh with when the shop's grant itself is over: cancelled, expired, or a refresh token it no
+// longer takes. Anything else (Shopee busy, a rate limit, a page that isn't JSON, a network error) keeps the shop: the
+// next call tries again. Deleting it on a hiccup would make the seller authorize all over again.
+const GONE = /^(error_auth|invalid_acc?ess?_token|invalid_refresh_token|error_invalid_refresh_token)$/i;
+const grantGone = (err: unknown) => err instanceof ShopeeError && (GONE.test(err.code) || (err.code === "error_param" && /refresh.?token/i.test(err.message)));
+
+/** The shop's access is over for good, and it was forgotten here. */
+class ShopGone extends Error {
+  /** Whether the person was told on WhatsApp: calls that shared one refresh share this error. */
+  told = false;
+  constructor(readonly shop: string) {
+    super("Shopee ended this access (it was cancelled or expired). Ask them to send /shopee to connect again.");
+  }
+}
+
 const refreshing = new Map<string, Promise<string>>();
 
 async function accessToken(number: string, shopId: string): Promise<string> {
-  const row = db.prepare("SELECT access_token, access_expires, refresh_token FROM shopee_shops WHERE number = ? AND shop_id = ?").get(number, shopId) as
-    | { access_token: string; access_expires: number; refresh_token: string }
+  const row = db.prepare("SELECT name, access_token, access_expires, refresh_token FROM shopee_shops WHERE number = ? AND shop_id = ?").get(number, shopId) as
+    | { name: string; access_token: string; access_expires: number; refresh_token: string }
     | undefined;
   if (!row) throw new Error("This shop isn't connected anymore. Ask them to send /shopee.");
   if (row.access_expires > now() + 300) return decrypt(row.access_token);
@@ -178,26 +206,29 @@ async function accessToken(number: string, shopId: string): Promise<string> {
   const key = `${number}:${shopId}`;
   const running = refreshing.get(key);
   if (running) return running;
-  const refresh = (async () => {
-    try {
-      const token = await send<TokenResponse>(signedUrl("/api/v2/auth/access_token/get"), {
-        method: "POST",
-        body: JSON.stringify({ refresh_token: decrypt(row.refresh_token), shop_id: Number(shopId), partner_id: Number(config.SHOPEE_PARTNER_ID) }),
-      });
-      saveTokens(number, shopId, token);
-      return token.access_token;
-    } catch (err) {
-      if (err instanceof ShopeeError && !PASSING.test(err.code)) {
-        db.prepare("DELETE FROM shopee_shops WHERE number = ? AND shop_id = ?").run(number, shopId);
-        throw new Error("Shopee ended this access (it was cancelled or expired). Ask them to send /shopee to connect again.");
-      }
-      throw err;
-    } finally {
-      refreshing.delete(key);
-    }
-  })();
+  // Removed only once it's in the map: a refresh that fails at once (a token that won't decrypt) would otherwise be
+  // removed first and then left in the map, rejected, for every later call.
+  const refresh = refreshTokens(number, shopId, row).finally(() => refreshing.delete(key));
   refreshing.set(key, refresh);
   return refresh;
+}
+
+async function refreshTokens(number: string, shopId: string, row: { name: string; refresh_token: string }): Promise<string> {
+  try {
+    const token = await send<TokenResponse>(signedUrl("/api/v2/auth/access_token/get"), {
+      method: "POST",
+      body: JSON.stringify({ refresh_token: decrypt(row.refresh_token), shop_id: Number(shopId), partner_id: Number(config.SHOPEE_PARTNER_ID) }),
+    });
+    saveTokens(number, shopId, token);
+    return token.access_token;
+  } catch (err) {
+    if (grantGone(err)) {
+      db.prepare("DELETE FROM shopee_shops WHERE number = ? AND shop_id = ?").run(number, shopId);
+      throw new ShopGone(row.name);
+    }
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Shopee couldn't renew access to ${row.name} just now (${reason}). The shop is still connected; tell them to try again in a few minutes.`);
+  }
 }
 
 async function shopee<T = any>(number: string, shopId: string, path: string, params: Record<string, string | number | undefined> = {}, body?: unknown): Promise<T> {
@@ -270,6 +301,49 @@ async function orderDetails(number: string, shopId: string, sns: string[]): Prom
 
 const describeOrder = (o: Order) =>
   `- ${o.order_sn} | ${o.order_status} | ${when(o.create_time)} | ${rupiah(o.total_amount)} | ${(o.item_list ?? []).map((i) => `${i.item_name}${i.model_name ? ` (${i.model_name})` : ""} ×${i.model_quantity_purchased}`).join("; ")}`;
+
+/** One order, field by field: Shopee's raw answer can carry more about the buyer than Friday asks for. */
+function orderInFull(o: Order): string {
+  return [
+    `Order ${o.order_sn} | ${o.order_status} | made ${when(o.create_time)} | paid ${when(o.pay_time)} | ship by ${when(o.ship_by_date)} | courier ${o.shipping_carrier || "-"}`,
+    `Buyers paid: ${rupiah(o.total_amount)}`,
+    "Items:",
+    ...(o.item_list ?? []).map((i) => `- ${i.item_name}${i.model_name ? ` (${i.model_name})` : ""} ×${i.model_quantity_purchased} | ${rupiah(i.model_discounted_price)} each`),
+    ...(o.note ? [`Buyer's note: ${o.note}`] : []),
+    ...(o.cancel_reason ? [`Cancel reason: ${o.cancel_reason}`] : []),
+  ].join("\n");
+}
+
+// The money lines of Shopee's escrow detail, in the order a seller reads them; its buyer fields are left out.
+const INCOME_FIELDS = [
+  "original_price",
+  "seller_discount",
+  "shopee_discount",
+  "voucher_from_seller",
+  "voucher_from_shopee",
+  "coins",
+  "buyer_total_amount",
+  "buyer_paid_shipping_fee",
+  "actual_shipping_fee",
+  "shopee_shipping_rebate",
+  "final_shipping_fee",
+  "reverse_shipping_fee",
+  "commission_fee",
+  "service_fee",
+  "seller_transaction_fee",
+  "order_ams_commission_fee",
+  "escrow_tax",
+  "seller_return_refund",
+  "escrow_amount",
+] as const;
+
+function incomeOf(escrow: unknown, orderSn: string): string {
+  type Detail = { order_sn?: string; order_income?: Record<string, unknown> };
+  const rows = (Array.isArray(escrow) ? escrow : ((escrow as { escrow_detail_list?: unknown[] } | undefined)?.escrow_detail_list ?? [])) as { escrow_detail?: Detail }[];
+  const income = rows.map((r) => r?.escrow_detail ?? (r as Detail)).find((d) => d?.order_sn === orderSn)?.order_income;
+  const lines = INCOME_FIELDS.flatMap((field) => (typeof income?.[field] === "number" ? [`- ${field}: ${rupiah(income[field] as number)}`] : []));
+  return lines.length ? `${lines.join("\n")}\n(escrow_amount is what the shop receives.)` : "(not available yet)";
+}
 
 type Item = {
   item_id: number;
@@ -361,8 +435,9 @@ const TOOLS = [
       const number = chat.sender.number;
       const [order] = await orderDetails(number, shop_id, [order_sn]);
       if (!order) return `No order ${order_sn} in this shop.`;
-      const escrow = await shopee<unknown>(number, shop_id, "/api/v2/payment/get_escrow_detail_batch", {}, { order_sn_list: [order_sn] }).catch((err: Error) => `(income not available: ${err.message})`);
-      return clip(`${JSON.stringify(order)}\n\nIncome after fees (amounts in rupiah):\n${typeof escrow === "string" ? escrow : JSON.stringify(escrow)}`);
+      const escrow = await shopee<unknown>(number, shop_id, "/api/v2/payment/get_escrow_detail_batch", {}, { order_sn_list: [order_sn] }).catch((err: Error) => err);
+      const income = escrow instanceof Error ? `(not available: ${escrow.message})` : incomeOf(escrow, order_sn);
+      return clip(`${orderInFull(order)}\n\nThe shop's income from it, after Shopee's fees:\n${income}`);
     },
   }),
   tool({
@@ -462,5 +537,16 @@ export async function runShopeeTool(name: string, input: unknown, chat: ChatCont
   if (!shopeeAllowed(chat)) throw new Error("Shopee isn't available in this chat. It works in the person's private chat.");
   const t = TOOLS.find((candidate) => candidate.name === name);
   if (!t) throw new Error(`No Shopee tool called ${name}.`);
-  return t.run(t.schema.parse(input), { chat, outbox });
+  try {
+    return await t.run(t.schema.parse(input), { chat, outbox });
+  } catch (err) {
+    // Told by code once, so the seller knows the shop is unlinked even if Claude's answer says little.
+    if (err instanceof ShopGone && !err.told) {
+      err.told = true;
+      await outbox
+        .sendText(chat.chatId, `⚠️ Akses ${config.BOT_NAME} ke toko Shopee *${err.shop}* sudah berakhir (dicabut atau kedaluwarsa), jadi tokonya diputus dari ${config.BOT_NAME}. Kirim /shopee untuk menghubungkannya lagi.`)
+        .catch(() => {});
+    }
+    throw err;
+  }
 }

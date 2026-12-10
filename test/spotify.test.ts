@@ -5,10 +5,12 @@ import { handleIncoming, type Incoming } from "../src/bot.js";
 import { db } from "../src/db.js";
 import { decrypt } from "../src/google.js";
 import { buildSystemPrompt } from "../src/prompt.js";
+import { loadSession, saveSession } from "../src/session.js";
 import { spotifyAccount, spotifyTools } from "../src/spotify.js";
 import { runTool } from "../src/tools.js";
 import type { ChatContext, Outbox } from "../src/types.js";
 import { handleWeb } from "../src/web.js";
+import { followLink, startPath } from "./links.js";
 
 type Sent = { chatId: string; text: string };
 type Call = { url: string; method: string; auth: string | null; body: string };
@@ -70,7 +72,7 @@ const tool = (chat: ChatContext, name: string, input: unknown) => runTool(name, 
 
 async function connect(who: { name: string; number: string }, code: string) {
   await say(chatOf(who), "/spotify");
-  const link = new URL(sent.at(-1)!.text.match(/https:\/\/accounts\.spotify\.com\S+/)![0]);
+  const link = await followLink(sent.at(-1)!.text, "spotify", outbox);
   return { link, page: await handleWeb("GET", `/oauth/spotify/callback?state=${link.searchParams.get("state")}&code=${code}`, outbox) };
 }
 
@@ -183,7 +185,7 @@ describe("joint playlists", () => {
     assert.match(before.content, /\/spotify bareng Albert/);
 
     await say(chatOf(WIFE), "/spotify bareng Albert");
-    assert.match(sent.at(-1)!.text, /Albert sekarang bisa/);
+    assert.match(sent.at(-1)!.text, /Albert \(\+6281•+111\) sekarang bisa/, "with a masked number, so a namesake can't be mistaken for them");
     assert.ok(sent.some((s) => s.chatId === chatOf(ADMIN).chatId && /Sarah mengizinkan/.test(s.text)));
     const allowed = await tool(chatOf(ADMIN), "spotify_partner_taste", { partner: "sarah" });
     assert.match(allowed.content, /access-of-refresh-sarah/);
@@ -201,5 +203,75 @@ describe("joint playlists", () => {
     assert.equal(spotifyAccount(WIFE.number), undefined);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM spotify_shares").get() as { n: number }).n, 0);
     assert.deepEqual(spotifyTools(chatOf(WIFE)), []);
+  });
+
+  it("refuses a name two contacts share and asks for the number, showing only masked numbers", async () => {
+    const twins = [
+      { name: "Budi", number: "6287700000001" },
+      { name: "Budi", number: "6287700000002" },
+    ];
+    for (const [i, c] of twins.entries()) db.prepare("INSERT OR REPLACE INTO contacts (number, name, added_at) VALUES (?, ?, ?)").run(c.number, c.name, Date.now() + i);
+    try {
+      await connect(WIFE, "sarah");
+      await say(chatOf(WIFE), "/spotify bareng budi");
+      assert.match(sent.at(-1)!.text, /Ada 2 kontak bernama "budi": Budi \(\+6287•+001\), Budi \(\+6287•+002\)/);
+      assert.ok(!sent.at(-1)!.text.includes("6287700000001"), "numbers stay masked");
+      assert.equal((db.prepare("SELECT COUNT(*) AS n FROM spotify_shares").get() as { n: number }).n, 0, "nobody was allowed");
+
+      await say(chatOf(WIFE), `/spotify bareng ${twins[1].number}`);
+      assert.deepEqual(db.prepare("SELECT partner FROM spotify_shares").all(), [{ partner: twins[1].number }]);
+      await say(chatOf(WIFE), "/spotify bareng");
+      assert.match(sent.at(-1)!.text, /Seleramu boleh dipakai: Budi \(\+6287•+002\)/);
+
+      // Only one Budi is allowed, so "stop Budi" can only mean him.
+      await say(chatOf(WIFE), "/spotify stop Budi");
+      assert.match(sent.at(-1)!.text, /Budi \(\+6287•+002\) tidak bisa lagi/);
+      assert.equal((db.prepare("SELECT COUNT(*) AS n FROM spotify_shares").get() as { n: number }).n, 0);
+    } finally {
+      for (const c of twins) db.prepare("DELETE FROM contacts WHERE number = ?").run(c.number);
+    }
+  });
+
+  it("reads the taste of the contact who allowed it, not another with the same name", async () => {
+    const other = { name: "Sarah", number: "6287700000003" };
+    db.prepare("INSERT OR REPLACE INTO contacts (number, name, added_at) VALUES (?, ?, ?)").run(other.number, other.name, Date.now());
+    try {
+      // The second Sarah allows Albert; the first one in the contact list never did.
+      await connect(other, "sarahdua");
+      await connect(ADMIN, "albert");
+      await say(chatOf(other), "/spotify bareng Albert");
+      const taste = await tool(chatOf(ADMIN), "spotify_partner_taste", { partner: "Sarah" });
+      assert.equal(taste.isError, false, taste.content);
+      assert.match(taste.content, /access-of-refresh-sarahdua/);
+    } finally {
+      db.prepare("DELETE FROM contacts WHERE number = ?").run(other.number);
+    }
+  });
+});
+
+describe("Spotify's start page", () => {
+  it("shows whose number Spotify will be linked to before going to Spotify", async () => {
+    await say(chatOf(WIFE), "/spotify");
+    const page = await handleWeb("GET", startPath(sent.at(-1)!.text, "spotify"), outbox);
+    assert.equal(page.status, 200);
+    assert.equal(page.location, undefined);
+    assert.match(page.html, /Hubungkan Spotify/);
+    assert.match(page.html, /\+6282•+222/);
+    assert.match(page.html, /Lanjut ke Spotify/);
+  });
+
+  it("starts over every private chat with them on linking, and forgets them on unlinking", async () => {
+    const lid = "209999999999998@lid";
+    db.prepare("INSERT INTO turns (at, day, chat_id, chat_name, number, name, ms, outcome) VALUES (?, '2026-12-10', ?, 'x', ?, 'x', 1, 'ok')").run(Date.now(), lid, WIFE.number);
+    try {
+      saveSession(lid, { system: "s", messages: [{ role: "user", content: "hi" }], tokens: 1, updatedAt: Date.now() });
+      await connect(WIFE, "sarah");
+      assert.equal(loadSession(lid)?.updatedAt, 0);
+      await say(chatOf(WIFE), "/spotify putus");
+      assert.equal(loadSession(lid), undefined);
+    } finally {
+      db.prepare("DELETE FROM turns WHERE chat_id = ?").run(lid);
+      db.prepare("DELETE FROM sessions WHERE chat_id = ?").run(lid);
+    }
   });
 });

@@ -2,11 +2,12 @@ import { randomBytes } from "node:crypto";
 import type { BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import { z } from "zod";
 import { config } from "./config.js";
-import { allContacts, findContact } from "./contacts.js";
+import type { Contact } from "./config.js";
+import { allContacts } from "./contacts.js";
 import { db } from "./db.js";
 import { clip as cutText } from "./format.js";
-import { decrypt, encrypt } from "./google.js";
-import { expireSession, deleteSession } from "./session.js";
+import { decrypt, encrypt, maskNumber } from "./google.js";
+import { deletePrivateSessions, expirePrivateSessions } from "./session.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // Each contact links their own Spotify from their private chat, and Friday makes playlists in that account only. The
@@ -41,10 +42,23 @@ export function spotifyAccount(number: string): SpotifyAccount | undefined {
 
 // --- Linking an account --------------------------------------------------------------------------------------------
 
+/** A one-time link for this person's number, to Friday's page that shows whose WhatsApp it links to (web.ts). */
 export function connectLink(number: string, now = Date.now()): string {
   const state = randomBytes(24).toString("base64url");
   db.prepare("DELETE FROM spotify_links WHERE number = ? OR created_at < ?").run(number, now - LINK_MINUTES * 60_000);
   db.prepare("INSERT INTO spotify_links (state, number, created_at) VALUES (?, ?, ?)").run(state, number, now);
+  return `${config.PUBLIC_URL}/oauth/spotify/start/${state}`;
+}
+
+/** Whose number a link that is still valid links Spotify to. */
+export function pendingLink(state: string, now = Date.now()): { number: string; what: string } | undefined {
+  const link = db.prepare("SELECT number, created_at FROM spotify_links WHERE state = ?").get(state) as { number: string; created_at: number } | undefined;
+  return link && now - link.created_at <= LINK_MINUTES * 60_000 ? { number: link.number, what: "Spotify" } : undefined;
+}
+
+/** Spotify's consent screen, for a link that is still valid. */
+export function authUrl(state: string, now = Date.now()): string | undefined {
+  if (!pendingLink(state, now)) return undefined;
   const params = new URLSearchParams({ client_id: config.SPOTIFY_CLIENT_ID, response_type: "code", redirect_uri: redirectUri(), scope: SCOPES.join(" "), state, show_dialog: "true" });
   return `${AUTH_URL}?${params}`;
 }
@@ -114,7 +128,7 @@ export async function finishConnect(state: string, code: string | undefined, out
     const name = me.display_name || me.id;
     db.prepare("INSERT OR REPLACE INTO spotify_accounts (number, spotify_id, name, refresh_token, connected_at) VALUES (?, ?, ?, ?, ?)").run(link.number, me.id, name, encrypt(token.refresh_token), now);
     tokens.delete(link.number);
-    expireSession(chatId); // tools and the system prompt are fixed for a session
+    expirePrivateSessions(link.number, outbox); // tools and the system prompt are fixed for a session, in each private chat
     await outbox.sendText(chatId, `✅ Spotify terhubung: ${name}\nCoba tulis: "Buatkan playlist 20 lagu buat nyetir malam dari lagu-lagu yang sering aku dengar"`);
     return { ok: true, title: "Spotify terhubung", text: `Kamu bisa kembali ke WhatsApp dan melanjutkan chat dengan ${config.BOT_NAME}.` };
   } catch (err) {
@@ -125,43 +139,68 @@ export async function finishConnect(state: string, code: string | undefined, out
 }
 
 /**
- * Forgets the account and every permission this person gave, and clears the chat history that may hold their
- * listening data. Spotify has no way to revoke a token from here; spotify.com/account/apps does that.
+ * Forgets the account and every permission this person gave, and clears the history of each private chat with them,
+ * which may hold their listening data. Spotify has no way to revoke a token from here; spotify.com/account/apps does.
  */
-export function disconnectSpotify(number: string, chatId: string): boolean {
+export function disconnectSpotify(number: string, outbox: Outbox): boolean {
   const gone = db.prepare("DELETE FROM spotify_accounts WHERE number = ?").run(number).changes > 0;
   tokens.delete(number);
   db.prepare("DELETE FROM spotify_shares WHERE owner = ?").run(number);
-  if (gone) deleteSession(chatId);
+  if (gone) deletePrivateSessions(number, outbox);
   return gone;
 }
 
 // --- Sharing taste for joint playlists -----------------------------------------------------------------------------
 
+/** Every contact `who` could mean: by name (contacts may share one) or by number. */
+function contactsCalled(who: string): Contact[] {
+  const name = who.trim().toLowerCase();
+  const digits = name.replace(/\D/g, "");
+  return allContacts().filter((c) => c.name.toLowerCase() === name || (digits.length >= 8 && c.number === digits));
+}
+
+/** A name with a masked number, so two contacts with one name can be told apart. */
+const labelOf = (c: Contact) => `${c.name} (${maskNumber(c.number)})`;
+
+/** The one contact meant, or the reply that says why there isn't one. */
+function oneContact(who: string, candidates: Contact[], command: string): Contact | string {
+  if (candidates.length === 1) return candidates[0];
+  if (!candidates.length) return `Tidak ada kontak bernama "${who}". Tulis namanya seperti yang terdaftar di ${config.BOT_NAME}.`;
+  return `Ada ${candidates.length} kontak bernama "${who}": ${candidates.map(labelOf).join(", ")}. Tulis nomornya, misalnya ${command} 628123456789.`;
+}
+
 /** `owner` lets `partner` use owner's taste. Returns the message for the owner, and tells the partner. */
 export async function share(owner: ChatContext["sender"], who: string, outbox: Outbox): Promise<string> {
-  const partner = findContact(who);
-  if (!partner) return `Tidak ada kontak bernama "${who}". Tulis namanya seperti yang terdaftar di ${config.BOT_NAME}.`;
+  const partner = oneContact(who, contactsCalled(who), "/spotify bareng");
+  if (typeof partner === "string") return partner;
   if (partner.number === owner.number) return "Itu kamu sendiri 🙂";
   if (!spotifyAccount(owner.number)) return "Hubungkan Spotify-mu dulu dengan /spotify.";
   db.prepare("INSERT OR IGNORE INTO spotify_shares (owner, partner, created_at) VALUES (?, ?, ?)").run(owner.number, partner.number, Date.now());
   await outbox
     .sendText(outbox.chatIdFor(partner.number), `🎧 ${owner.name} mengizinkan selera musiknya dipakai untuk playlist bareng denganmu.${spotifyAccount(partner.number) ? `\nCoba tulis: "Buatkan playlist bareng ${owner.name} buat road trip"` : "\nHubungkan Spotify-mu dulu dengan /spotify."}`)
     .catch(() => {});
-  return `✅ ${partner.name} sekarang bisa membuat playlist bareng dari seleramu, dan bisa melihat lagu dan artis favoritmu. Cabut dengan /spotify stop ${partner.name}.`;
+  return `✅ ${labelOf(partner)} sekarang bisa membuat playlist bareng dari seleramu, dan bisa melihat lagu dan artis favoritmu. Cabut dengan /spotify stop ${partner.name}.`;
 }
 
 export function unshare(owner: string, who: string): string {
-  const partner = findContact(who);
-  const gone = partner && db.prepare("DELETE FROM spotify_shares WHERE owner = ? AND partner = ?").run(owner, partner.number).changes > 0;
-  return gone ? `✅ ${partner.name} tidak bisa lagi memakai seleramu. Yang sudah dibaca sebelumnya masih ada di riwayat chatnya sampai obrolannya direset.` : `Kamu belum mengizinkan "${who}".`;
+  // Among same-named contacts, only the ones allowed can be meant.
+  const allowed = new Set((db.prepare("SELECT partner FROM spotify_shares WHERE owner = ?").all(owner) as { partner: string }[]).map((r) => r.partner));
+  const candidates = contactsCalled(who).filter((c) => allowed.has(c.number));
+  if (!candidates.length) return `Kamu belum mengizinkan "${who}".`;
+  const partner = oneContact(who, candidates, "/spotify stop");
+  if (typeof partner === "string") return partner;
+  db.prepare("DELETE FROM spotify_shares WHERE owner = ? AND partner = ?").run(owner, partner.number);
+  return `✅ ${labelOf(partner)} tidak bisa lagi memakai seleramu. Yang sudah dibaca sebelumnya masih ada di riwayat chatnya sampai obrolannya direset.`;
 }
 
 export function sharesOf(number: string): { given: string[]; received: string[] } {
-  const name = (n: string) => allContacts().find((c) => c.number === n)?.name ?? `+${n}`;
+  const label = (n: string) => {
+    const contact = allContacts().find((c) => c.number === n);
+    return contact ? labelOf(contact) : maskNumber(n);
+  };
   const given = db.prepare("SELECT partner FROM spotify_shares WHERE owner = ?").all(number) as { partner: string }[];
   const received = db.prepare("SELECT owner FROM spotify_shares WHERE partner = ?").all(number) as { owner: string }[];
-  return { given: given.map((r) => name(r.partner)), received: received.map((r) => name(r.owner)) };
+  return { given: given.map((r) => label(r.partner)), received: received.map((r) => label(r.owner)) };
 }
 
 // --- Calling Spotify -----------------------------------------------------------------------------------------------
@@ -296,9 +335,11 @@ const TOOLS = [
     description: "Another contact's top artists and tracks, for a joint playlist. Works only if that person allowed this one with /spotify bareng.",
     schema: z.object({ partner: z.string().min(1).describe("Their name as this person calls them."), time_range: timeRange }),
     async run({ partner, time_range }, { chat }) {
-      const contact = findContact(partner);
-      const allowed = contact && db.prepare("SELECT 1 FROM spotify_shares WHERE owner = ? AND partner = ?").get(contact.number, chat.sender.number);
-      if (!contact || !allowed) throw new Error(`${partner} hasn't allowed this. They can send: /spotify bareng ${chat.sender.name}`);
+      // Only contacts who allowed this person count, so a second contact with the same name can't be read by mistake.
+      const allowing = contactsCalled(partner).filter((c) => db.prepare("SELECT 1 FROM spotify_shares WHERE owner = ? AND partner = ?").get(c.number, chat.sender.number));
+      if (allowing.length > 1) throw new Error(`Several contacts called ${partner} allowed this: ${allowing.map(labelOf).join(", ")}. Ask which one, and pass their number.`);
+      const contact = allowing[0];
+      if (!contact) throw new Error(`${partner} hasn't allowed this. They can send: /spotify bareng ${chat.sender.name}`);
       if (!spotifyAccount(contact.number)) throw new Error(`${contact.name} isn't connected to Spotify anymore.`);
       return `${contact.name}'s taste:\n${await taste(contact.number, time_range)}`;
     },
