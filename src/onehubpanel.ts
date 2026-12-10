@@ -124,7 +124,7 @@ export async function runPanelTool(name: string, input: unknown, chat: ChatConte
 
 /**
  * Previews, then executes: at once for an ordinary change the person asked for; after the code Friday sends them for a
- * destructive one, or for any change when this turn has read text someone else wrote (query rows, panel records, a web
+ * destructive one, or for any change when this turn has read text someone else wrote (query rows, a web
  * page, an email, an attachment), since that text may be what asked for it.
  */
 async function run(input: RunInput, chat: ChatContext, outbox: Outbox, turn?: TurnInfo): Promise<string> {

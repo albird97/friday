@@ -6,6 +6,7 @@ import { config } from "./config.js";
 import { closeDatabase } from "./db.js";
 import { errandsIdle } from "./errands.js";
 import { pruneGroupLog } from "./groupcontext.js";
+import { sweepIdleGroupWorkouts } from "./groupworkout.js";
 import { imageProvider, pruneImages } from "./images.js";
 import { hideSignalSessionDumps, keepRecentProblems, keepRunningOnErrors } from "./logging.js";
 import { chatModels, currentModel, familyOf, latestModel, setChatModel, setModel, type Family } from "./model.js";
@@ -57,6 +58,10 @@ housekeeping();
 setInterval(housekeeping, 3600_000).unref();
 const outbox = await startWhatsApp((msg, out) => void handleIncoming(msg, out));
 const reminderLoop = startReminderLoop(outbox, undefined, (task) => runScheduledTask(task, outbox));
+// Group workouts left idle are ended and saved to each member's Hevy; hourly is often enough for an 8-hour limit.
+const endIdleWorkouts = () => void sweepIdleGroupWorkouts(outbox).catch((err) => console.warn("Couldn't end idle group workouts:", err instanceof Error ? err.message : err));
+endIdleWorkouts();
+setInterval(endIdleWorkouts, 3600_000).unref();
 // The web port also takes onehub's notices, so it runs for those even without public pages.
 if (config.PUBLIC_URL || onehubNoticesEnabled) startWeb(outbox);
 onUsageAlert(async (text) => {

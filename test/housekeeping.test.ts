@@ -68,8 +68,13 @@ describe("unaddressed group messages", () => {
 
     sent = [];
     await handleIncoming(say(OTHER, `ini key hevy aku ${KEY} jangan disebar`), outbox);
-    assert.deepEqual(kept(), ["ini key hevy aku [key removed] jangan disebar"]);
-    assert.deepEqual(sent, [], "no warning for a key inside other text");
+    assert.deepEqual(kept(), [], "a key in a sentence about it isn't kept either");
+    assert.match(sent.at(-1)!.text, /Jangan kirim API key di grup/);
+
+    sent = [];
+    await handleIncoming(say(OTHER, `pesanan nomor ${KEY} sudah dikirim`), outbox);
+    assert.deepEqual(kept(), ["pesanan nomor [key removed] sudah dikirim"]);
+    assert.deepEqual(sent, [], "no warning for an id nothing calls a key");
   });
 });
 

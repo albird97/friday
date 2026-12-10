@@ -144,10 +144,6 @@ export async function runScheduledTask(task: Reminder, outbox: Outbox): Promise<
   db.prepare("UPDATE reminders SET last_said = ? WHERE id = ?").run(said.join("\n"), task.id);
 }
 
-/** Not quoted: a quote would keep the key on screen after they delete their message. */
-const groupKeyWarning = () =>
-  `⚠️ Jangan kirim API key di grup, semua anggota bisa membacanya. Hapus pesannya, buat key baru di ${KEY_PAGE} supaya yang ini tidak berlaku, lalu kirim /hevy <api key> di chat pribadi dengan saya.`;
-
 async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
   const { chat } = msg;
   if (!msg.addressed) {
@@ -155,9 +151,9 @@ async function processMessage(msg: Incoming, outbox: Outbox): Promise<void> {
     if (isDisabled(chat.sender.number)) return;
     // A Hevy key posted in a group without calling Friday is never kept, but its owner is warned all the same.
     const [command, key] = msg.text.trim().split(/\s+/);
-    const postsKey = command?.toLowerCase() === "/hevy" ? !!key && isKeyShaped(key) : isOnlyKey(msg.text);
+    const postsKey = command?.toLowerCase() === "/hevy" ? !!key && isKeyShaped(key) : isOnlyKey(msg.text) || !!hevyKeyIn(msg.text);
     if (chat.isGroup && postsKey) {
-      if (hevyEnabled && !isPaused(chat.chatId)) await outbox.sendText(chat.chatId, groupKeyWarning());
+      if (hevyEnabled && !isPaused(chat.chatId)) await outbox.sendText(chat.chatId, GROUP_KEY_WARNING);
       return;
     }
     rememberGroupMessage(chat, msg.text, msg.media?.kind);

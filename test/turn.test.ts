@@ -87,8 +87,8 @@ describe("typedByPerson", () => {
 
 describe("tools that read outsiders' text", () => {
   it("are the web, mail, Drive, Calendar, Forms, Sheets, onehub reads and Shopee, not the person's own data", () => {
-    for (const name of ["web_search", "WebFetch", "google_gmail_read", "google_forms_responses", "onehub_query", "onehub_panel_inspect", "shopee_orders"]) assert.equal(readsOutside(name), true, name);
-    for (const name of ["hevy_workouts", "spotify_search", "smartlife_devices", "market_analysis", "list_reminders", "remember", "onehub_panel_run"]) assert.equal(readsOutside(name), false, name);
+    for (const name of ["web_search", "WebFetch", "google_gmail_read", "google_forms_responses", "onehub_query", "shopee_orders"]) assert.equal(readsOutside(name), true, name);
+    for (const name of ["hevy_workouts", "spotify_search", "smartlife_devices", "market_analysis", "list_reminders", "remember", "onehub_panel_pages", "onehub_panel_inspect", "onehub_panel_run"]) assert.equal(readsOutside(name), false, name);
   });
 
   it("mark the turn once they return, with a result or an error", async () => {

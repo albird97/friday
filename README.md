@@ -285,9 +285,10 @@ Friday sends into the group. Nothing else of onehub works there. Friday never ma
   reset after every query.
 - **Doing things** (e.g. correcting stock): onehub's internal API lists the actions it allows. When that person asks
   for one, Friday has onehub compute its preview and then runs it straight away; Friday's code, not Claude, sends them
-  onehub's result and summary. If Claude has read text someone else wrote earlier in the same turn (onehub query rows
-  or panel records, a web page, an email, an attachment or quoted message), that text could be what asked for it, so
-  the change waits for a code instead, as below.
+  onehub's result and summary. If Claude has read text someone else wrote earlier in the same turn (rows from
+  `onehub_query`, a web page, an email, an attachment or quoted message), that text could be what asked for it, so
+  the change waits for a code instead, as below. Looking at the panel's own pages and the record being changed
+  doesn't count, or every panel change would need a code.
 - **Anything else in the panel** (create, edit, delete, any button on any page): `onehub_panel_pages`,
   `onehub_panel_inspect` and `onehub_panel_run` drive onehub's own admin panel pages, forms and actions as that
   person's onehub user, so onehub's permissions, validation and audit log apply as if they had clicked. Ordinary changes
@@ -318,8 +319,10 @@ groups, where anyone could switch things in the house. Friday lists the devices,
 commands, checked against the values Tuya lists for each control. Locks, garage doors, gates and alarms are
 read-only, whatever Claude asks: by Tuya's category, and by name, for a gate wired to a plain relay or curtain motor
 (a whole word *pagar*, *gerbang*, *garasi*, *gate*, *garage*, *pintu*, *door*, *kunci*, *lock* or *alarm*). Add
-other devices in `TUYA_BLOCKED_DEVICES` (comma-separated ids or names). If the name rule catches something harmless
-("Lampu Pintu"), list it in `TUYA_ALLOWED_DEVICES`; that never unlocks a category or a blocked device.
+other devices in `TUYA_BLOCKED_DEVICES` (comma-separated ids or names). A lamp is named after where it hangs, so a
+name with *lampu*, *lamp*, *light*, *led*, *bohlam* or *bulb* in it ("Lampu Pagar") isn't caught by the name rule. If
+the rule catches something else harmless ("Stopkontak Garasi"), list it in `TUYA_ALLOWED_DEVICES`; that never unlocks
+a category or a blocked device.
 
 Tuya's app SDK only runs inside a phone app, so Friday goes through Tuya's cloud API instead (free, but the trial of
 the IoT Core service has to be extended every few months in the console):

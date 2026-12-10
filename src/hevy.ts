@@ -125,12 +125,20 @@ export function connectMessage(adminName: string): string {
   ].join("\n\n");
 }
 
+// Words that say a UUID in a sentence is a key ("ini api key hevy saya: …"). Without one it's more likely an id or part
+// of a link, which people paste for other reasons.
+const KEY_WORDS = /(?<![\p{L}\p{N}])(hevy|api|apikey|key|kunci|token)(?![\p{L}\p{N}])/iu;
+
 /**
- * A Hevy-style key (a UUID) anywhere in a message, while Hevy is on. bot.ts handles such a message without Claude, alone
- * or with other words ("ini key saya: …"), so a key never reaches Claude or the chat history.
+ * A Hevy-style key (a UUID) in a message, while Hevy is on: the whole message, or one among words that say it's a key.
+ * bot.ts handles such a message without Claude, so a key never reaches Claude or the chat history.
  */
 export function hevyKeyIn(text: string): string | undefined {
-  return hevyEnabled ? UUID_IN_TEXT.exec(text)?.[0] : undefined;
+  if (!hevyEnabled) return undefined;
+  const key = UUID_IN_TEXT.exec(text)?.[0];
+  if (!key) return undefined;
+  const rest = text.replace(key, " ");
+  return rest.trim() === "" || KEY_WORDS.test(rest) ? key : undefined;
 }
 
 /** Checks a key with Hevy and keeps it. Returns the Hevy profile name; throws HevyError when Hevy says no. */

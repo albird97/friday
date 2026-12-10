@@ -32,6 +32,10 @@ const BLOCKED_CATEGORIES = new Set([
 ]);
 // The same kinds of device by name, in Indonesian and English, as whole words.
 const BLOCKED_WORDS = /(?<![\p{L}\p{N}])(?:pagar|gerbang|garasi|gate|garage|pintu|door|kunci|lock|alarm)s?(?![\p{L}\p{N}])/iu;
+// A lamp is named after where it hangs ("Lampu Pagar", "Lampu Garasi"), so those words in a lamp's name don't make it a
+// gate. A gate on a relay named "Lampu Pagar" would slip through; TUYA_BLOCKED_DEVICES is for that.
+const LAMP_WORDS = /(?<![\p{L}\p{N}])(?:lampu|lamp|light|lights|led|bohlam|bulb)(?![\p{L}\p{N}])/iu;
+const namedAsEntry = (text: string) => BLOCKED_WORDS.test(text) && !LAMP_WORDS.test(text);
 const MAX_CHARS = 20_000;
 
 export const smartlifeEnabled = Boolean(config.TUYA_ACCESS_ID && config.TUYA_ACCESS_SECRET && config.TUYA_UID && config.TUYA_REGION);
@@ -153,7 +157,7 @@ export function readOnlyReason(d: Device): string | undefined {
   if (BLOCKED_CATEGORIES.has(d.category)) return "it's a lock, door or gate, or an alarm";
   if (isListed(d, listed(process.env.TUYA_BLOCKED_DEVICES))) return "the admin made it read-only";
   if (isListed(d, listed(process.env.TUYA_ALLOWED_DEVICES))) return undefined;
-  if (BLOCKED_WORDS.test(d.name) || BLOCKED_WORDS.test(d.product_name ?? "")) return "its name says it's a lock, door or gate, or an alarm";
+  if (namedAsEntry(d.name) || (!LAMP_WORDS.test(d.name) && namedAsEntry(d.product_name ?? ""))) return "its name says it's a lock, door or gate, or an alarm";
   return undefined;
 }
 

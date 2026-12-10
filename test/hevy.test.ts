@@ -82,10 +82,17 @@ describe("linking Hevy", () => {
   });
 
   it("holds back a message whose key-shaped code Hevy refuses, and says why", async () => {
-    await say(chatOf(WIFE), `tolong cek ${KEYS.revoked} ya`);
+    await say(chatOf(WIFE), `tolong cek key ini ${KEYS.revoked} ya`);
     assert.match(last(), /bentuknya seperti API key Hevy, tapi Hevy menolaknya/);
     assert.equal(claude.requests.length, 0);
     assert.equal(rows("hevy_accounts"), 0);
+  });
+
+  it("leaves a UUID that nothing calls a key to Claude: an id or a link people paste for other reasons", async () => {
+    claude.replies.push({ content: [{ type: "text", text: "Oke." }], stop_reason: "end_turn" });
+    await say(chatOf(WIFE), `tolong buka https://contoh.id/pesanan/${KEYS.revoked} ya`);
+    assert.equal(claude.requests.length, 1);
+    assert.equal(hevyFake.calls.length, 0);
   });
 
   it("warns about a key in any message to Friday in a group, and doesn't pass it on", async () => {

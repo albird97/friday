@@ -483,6 +483,14 @@ export async function handleOnehubNotice(req: http.IncomingMessage, res: http.Se
       answer({ status: 502, body: { error: "WhatsApp didn't take the message." } });
     }
   } catch (err) {
+    // The answer itself couldn't be written. onehub still gets an end to its request: a plain 500, or a closed connection.
     console.error("onehub notice failed:", err instanceof Error ? err.message : "unknown error");
+    try {
+      if (res.headersSent) throw err;
+      res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "Friday couldn't answer." }));
+    } catch {
+      res.destroy();
+    }
   }
 }

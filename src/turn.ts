@@ -58,6 +58,10 @@ function typedNumber(text: string, digits: string): boolean {
  * Tools whose results carry text written by outsiders (senders of email, web pages, form respondents, buyers), as
  * Friday's tool names and Claude Code's names for its own web tools. Not the person's own data such as Hevy, Spotify,
  * Smart Life, markets, reminders or memories.
+ *
+ * onehub_query returns rows from anywhere in the business's database, buyers' notes included, so it counts. The panel's
+ * own pages and the one record being worked on (onehub_panel_pages, onehub_panel_inspect) don't: they are the normal
+ * first steps of every panel change, and counting them would put a code on all of them.
  */
 export const OUTSIDE_READERS: ReadonlySet<string> = new Set([
   "web_search",
@@ -72,8 +76,6 @@ export const OUTSIDE_READERS: ReadonlySet<string> = new Set([
   "google_forms_responses",
   "google_sheets_read",
   "onehub_query",
-  "onehub_panel_pages",
-  "onehub_panel_inspect",
 ]);
 
 /** Whether a tool's result can carry outsiders' text; every Shopee tool reads buyers' orders and returns. */
