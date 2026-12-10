@@ -349,7 +349,7 @@ describe("secret admin commands", () => {
     assert.equal(sent.length, 0);
 
     const here = await runTool("send_group_message", { group: "Kongkow", text: "x" }, { chat: inGroup(ADMIN, "").chat, outbox: withGroups });
-    assert.match(here.content, /this chat/);
+    assert.match(here.content, /only in their private chat/, "never from a group, where others' words can be in the turn");
     assert.equal(sent.length, 0);
 
     const offered = async (from: { name: string; number: string }) => JSON.stringify(await toolsFor(dm(from, "").chat));

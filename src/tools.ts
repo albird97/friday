@@ -37,15 +37,37 @@ function requireContact(ctx: ToolContext, action: string): void {
   if (!ctx.chat.sender.isContact) throw new Error(`Only known contacts can ${action}.`);
 }
 
-/** Resolves `send_to` / `for_contact` to a chat id; defaults to the current chat. */
-function destination(ctx: ToolContext, contactName: string | undefined, action: string): { chatId: string; label: string } {
-  if (!contactName) return { chatId: ctx.chat.chatId, label: "this chat" };
+/**
+ * Refuses to carry anything from a group to another chat in a turn that holds others' words (group context, a file, a
+ * quoted message, a web page): any of them could have put Claude up to it, and the group can't see where it went.
+ */
+function checkLeavesGroup(ctx: ToolContext, chatId: string): void {
+  if (ctx.chat.isGroup && ctx.turn.readOutside && chatId !== ctx.chat.chatId) {
+    throw new Error(
+      "Not done: from a group, nothing goes to another chat in a turn that includes other people's messages, a file or a " +
+        "web page. Tell them they can ask for it in their private chat with you.",
+    );
+  }
+}
+
+/**
+ * Resolves `send_to` / `for_contact` to a chat id; defaults to the current chat. `forOthers` is true when it goes to
+ * someone other than the person asking, which is then labelled as coming from them.
+ */
+function destination(ctx: ToolContext, contactName: string | undefined, action: string): { chatId: string; label: string; forOthers: boolean } {
+  if (!contactName) return { chatId: ctx.chat.chatId, label: "this chat", forOthers: false };
   requireContact(ctx, action);
   const contact = findContact(contactName);
   // Only the admin learns whether a name is a contact; for anyone else a miss looks like any other failure.
   if (!contact) throw new Error(isAdmin(ctx.chat.sender.number) ? `"${contactName}" isn't a known contact.` : `Can't send to "${contactName}".`);
-  return { chatId: ctx.outbox.chatIdFor(contact.number), label: contact.name };
+  const chatId = ctx.outbox.chatIdFor(contact.number);
+  checkLeavesGroup(ctx, chatId);
+  return { chatId, label: contact.name, forOthers: contact.number !== ctx.chat.sender.number };
 }
+
+/** Added by code to whatever reaches another person on someone's behalf, so it never reads as Friday's own words. */
+const fromLine = (ctx: ToolContext) => `📨 *From ${ctx.chat.sender.name}:*`;
+const withFrom = (ctx: ToolContext, caption: string | undefined) => (caption ? `${fromLine(ctx)}\n${caption}` : fromLine(ctx));
 
 /** A group the bot is in, by its name or part of it; only for the admin. */
 async function findGroup(ctx: ToolContext, group: string, action: string): Promise<{ id: string; name: string }> {
@@ -66,10 +88,11 @@ async function scheduleTarget(
   ctx: ToolContext,
   forContact: string | undefined,
   inGroup: string | undefined,
-): Promise<{ chatId: string; label: string; chatName?: string }> {
+): Promise<{ chatId: string; label: string; chatName?: string; forOthers?: boolean }> {
   if (forContact && inGroup) throw new Error("Give either for_contact or in_group, not both.");
   if (!inGroup) return destination(ctx, forContact, "schedule things for other people");
   const group = await findGroup(ctx, inGroup, "schedule things in other groups");
+  checkLeavesGroup(ctx, group.id);
   return group.id === ctx.chat.chatId ? { chatId: group.id, label: "this chat" } : { chatId: group.id, label: group.name, chatName: group.name };
 }
 
@@ -88,7 +111,7 @@ const scheduleTimes = {
 
 async function deliver(ctx: ToolContext, sendTo: string | undefined, file: OutgoingFile): Promise<string> {
   const to = destination(ctx, sendTo, "send files to other people");
-  await ctx.outbox.sendFile(to.chatId, file);
+  await ctx.outbox.sendFile(to.chatId, to.forOthers ? { ...file, caption: withFrom(ctx, file.caption) } : file);
   return `Sent ${file.fileName} (${Math.ceil(file.data.length / 1024)} KB) to ${to.label}. Don't repeat its contents in your reply.`;
 }
 
@@ -122,7 +145,7 @@ const aspectRatio = z
 async function sendMadeImage(ctx: ToolContext, sendTo: string | undefined, image: ImageResult, caption?: string): Promise<string> {
   const to = destination(ctx, sendTo, "send images to other people");
   const id = saveImage(ctx.chat.chatId, image.mimetype, image.data);
-  await ctx.outbox.sendImage(to.chatId, { ...image, caption });
+  await ctx.outbox.sendImage(to.chatId, { ...image, caption: to.forOthers ? withFrom(ctx, caption) : caption });
   return `Sent image #${id} to ${to.label}. It's already delivered, so reply with one short line at most.`;
 }
 
@@ -190,7 +213,8 @@ const BASE_TOOLS: Tool[] = [
       "announcements, a weekly \"don't forget the trash\"). Give `when` for a one-off, or `repeat_cron` to repeat. " +
       "All times are in the user's local timezone (shown in each message's timestamp). " +
       "It goes to the current chat unless `for_contact` names someone else or the admin gives `in_group`. Costs nothing " +
-      "when it fires; for anything you'd have to think about or look up at that moment, use schedule_task.",
+      "when it fires; for anything you'd have to think about or look up at that moment, use schedule_task. Repeats at " +
+      "most every 15 minutes; someone who isn't a contact can only set a few one-off reminders.",
     schema: z.object({
       text: z.string().min(1).describe("What to remind about, phrased as the reminder message itself, or the whole message."),
       ...scheduleTimes,
@@ -200,7 +224,8 @@ const BASE_TOOLS: Tool[] = [
     }),
     async run(input, ctx) {
       const to = await scheduleTarget(ctx, input.for_contact, input.in_group);
-      const text = input.for_contact && !input.as_message ? `${input.text} (from ${ctx.chat.sender.name})` : input.text;
+      // Whatever goes to someone else says who it's from, so a scheduled message never passes for Friday's own words.
+      const text = !to.forOthers ? input.text : input.as_message ? `${fromLine(ctx)}\n${input.text}` : `${input.text} (from ${ctx.chat.sender.name})`;
       const r = createReminder({
         chatId: to.chatId,
         createdBy: ctx.chat.sender.number,
@@ -209,6 +234,7 @@ const BASE_TOOLS: Tool[] = [
         cron: input.repeat_cron,
         kind: input.as_message ? "message" : "reminder",
         chatName: to.chatName,
+        guest: !ctx.chat.sender.isContact,
       });
       return `Created ${input.as_message ? "scheduled message" : "reminder"} ${describeReminder(r)}, delivered to ${to.label}.`;
     },
@@ -244,20 +270,28 @@ const BASE_TOOLS: Tool[] = [
   }),
   tool({
     name: "list_reminders",
-    description: "List upcoming reminders, scheduled messages and scheduled tasks for this chat and those the current person created.",
+    description:
+      "List upcoming reminders, scheduled messages and scheduled tasks: in a private chat, this chat's and those the " +
+      "person created anywhere; in a group, the group's own.",
     schema: z.object({}),
     async run(_input, ctx) {
-      const chats = [ctx.chat.chatId, ctx.outbox.chatIdFor(ctx.chat.sender.number)];
-      const list = listReminders(chats, ctx.chat.sender.number);
+      // In a group everyone reads the answer, so it shows only what goes to the group, never someone's private ones.
+      const list = ctx.chat.isGroup
+        ? listReminders([ctx.chat.chatId])
+        : listReminders([ctx.chat.chatId, ctx.outbox.chatIdFor(ctx.chat.sender.number)], ctx.chat.sender.number);
       return list.length ? list.map(describeReminder).join("\n") : "No upcoming reminders.";
     },
   }),
   tool({
     name: "cancel_reminder",
-    description: "Cancel a reminder, scheduled message or scheduled task by its #id (get ids from list_reminders).",
+    description:
+      "Cancel a reminder, scheduled message or scheduled task by its #id (get ids from list_reminders). In a group, " +
+      "people can cancel only the ones they set up; the admin can cancel any of the group's.",
     schema: z.object({ id: z.number().int() }),
     async run({ id }, ctx) {
-      const chats = [ctx.chat.chatId, ctx.outbox.chatIdFor(ctx.chat.sender.number)];
+      const own = ctx.outbox.chatIdFor(ctx.chat.sender.number);
+      // In a group, one member mustn't silence what another set up (the admin's announcements included).
+      const chats = !ctx.chat.isGroup ? [ctx.chat.chatId, own] : isAdmin(ctx.chat.sender.number) ? [ctx.chat.chatId, own] : [];
       return cancelReminder(id, chats, ctx.chat.sender.number) ? `Cancelled reminder #${id}.` : `No active reminder #${id} that this person can cancel.`;
     },
   }),
@@ -289,8 +323,12 @@ const BASE_TOOLS: Tool[] = [
     schema: z.object({ id: z.number().int() }),
     async run({ id }, ctx) {
       requireContact(ctx, "delete memories");
-      const owners = [SHARED, ctx.chat.isGroup ? ctx.chat.chatId : ctx.chat.sender.number];
-      return forgetMemory(id, owners) ? `Forgot memory #${id}.` : `No memory #${id} in this chat's scope.`;
+      const own = ctx.chat.isGroup ? ctx.chat.chatId : ctx.chat.sender.number;
+      // Shared memories appear in every chat, so, as with writing them, only the admin may delete one.
+      const admin = isAdmin(ctx.chat.sender.number);
+      return forgetMemory(id, admin ? [SHARED, own] : [own])
+        ? `Forgot memory #${id}.`
+        : `No memory #${id} in this chat's scope${admin ? "" : " (only the admin can delete shared memories)"}.`;
     },
   }),
   tool({
@@ -456,7 +494,12 @@ const BASE_TOOLS: Tool[] = [
 
 export const TOOLS: Tool[] = [...BASE_TOOLS, ...(imagesEnabled ? IMAGE_TOOLS : [])];
 
-// Only offered when the admin is the one talking (in any chat), and checked again when run.
+/**
+ * Only offered to the admin in their private chat, and checked again when run: in a group, the same turn can carry
+ * other members' words (group context, a quoted message), which mustn't be able to post as Friday elsewhere.
+ */
+const adminHere = (chat: ChatContext) => !chat.isGroup && isAdmin(chat.sender.number);
+
 const ADMIN_TOOLS: Tool[] = [
   tool({
     name: "set_profile_picture",
@@ -515,7 +558,7 @@ export const toolParams: BetaToolUnion[] = [
  * come after the shared, cached definitions so every chat still shares that cache.
  */
 export async function toolsFor(chat: ChatContext): Promise<BetaToolUnion[]> {
-  const admin = isAdmin(chat.sender.number) ? ADMIN_TOOLS.filter((t) => imagesEnabled || t.name !== "set_profile_picture").map(toParam) : [];
+  const admin = adminHere(chat) ? ADMIN_TOOLS.filter((t) => imagesEnabled || t.name !== "set_profile_picture").map(toParam) : [];
   const extra = [...admin, ...errandTools(chat), ...(await onehubTools(chat)), ...panelTools(chat), ...googleTools(chat), ...spotifyTools(chat), ...shopeeTools(chat), ...smartlifeTools(chat), ...hevyTools(chat), ...groupWorkoutTools(chat)];
   return extra.length ? [...toolParams, ...extra] : toolParams;
 }
@@ -535,6 +578,7 @@ export async function runTool(name: string, input: unknown, context: Omit<ToolCo
         (await runHevyTool(name, input, ctx.chat, ctx.outbox)) ?? (await runGroupWorkoutTool(name, input, ctx.chat, ctx.outbox));
       return content === undefined ? { content: `Unknown tool ${name}.`, isError: true } : { content, isError: false };
     }
+    if (ADMIN_TOOLS.includes(t) && !adminHere(ctx.chat)) return { content: `Only the admin can use ${name}, and only in their private chat with you.`, isError: true };
     const parsed = t.schema.safeParse(input);
     if (!parsed.success) return { content: `Invalid input: ${z.prettifyError(parsed.error)}`, isError: true };
     return { content: await t.run(parsed.data, ctx), isError: false };

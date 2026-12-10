@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { runScheduledTask } from "../src/bot.js";
 import { db } from "../src/db.js";
-import { createReminder, fireDueReminders, listReminders, type Reminder } from "../src/reminders.js";
+import { createReminder, fireDueReminders, listReminders, MAX_GUEST_REMINDERS, MAX_SCHEDULES, type Reminder } from "../src/reminders.js";
 import { runTool } from "../src/tools.js";
 import type { ChatContext, Outbox } from "../src/types.js";
 
@@ -71,7 +71,79 @@ describe("scheduled messages and tasks", () => {
     assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "0,30 8 * * *", kind: "task" }), /once an hour/);
     for (let i = 0; i < 10; i++) createReminder({ chatId: "c", createdBy: WIFE.number, text: `t${i}`, cron: `${i} * * * *`, kind: "task" });
     assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "0 9 * * *", kind: "task" }), /10 scheduled tasks/);
-    createReminder({ chatId: "c", createdBy: WIFE.number, text: "fixed", cron: "*/5 * * * *", kind: "message" });
+    createReminder({ chatId: "c", createdBy: WIFE.number, text: "fixed", cron: "*/15 * * * *", kind: "message" });
+  });
+
+  it("refuses a cron with a seconds field, for every kind", () => {
+    for (const kind of ["reminder", "message", "task"] as const) {
+      assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "spam", cron: "* * * * * *", kind }), /5-field cron.*seconds/);
+      assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "spam", cron: "0 0 8 * * *", kind }), /5-field cron/);
+    }
+    assert.equal(listReminders(["c"], WIFE.number).length, 0);
+  });
+
+  it("keeps reminders and scheduled messages at least 15 minutes apart", () => {
+    for (const kind of ["reminder", "message"] as const) {
+      assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "* * * * *", kind }), /every 15 minutes/);
+      assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "*/10 * * * *", kind }), /every 15 minutes/);
+      assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "0,5 8 * * *", kind }), /every 15 minutes/);
+      createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "0,15 8 * * *", kind });
+    }
+    assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "t", cron: "*/15 * * * *", kind: "task" }), /once an hour/);
+  });
+
+  it(`caps each person's active reminders and scheduled messages at ${MAX_SCHEDULES}`, () => {
+    for (let i = 0; i < MAX_SCHEDULES; i++) {
+      createReminder({ chatId: "c", createdBy: WIFE.number, text: `r${i}`, when: "2099-01-01T08:00", kind: i % 2 ? "message" : "reminder" });
+    }
+    assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "one more", when: "2099-01-01T09:00" }), /already have 30 reminders and scheduled messages/);
+    assert.throws(() => createReminder({ chatId: "c", createdBy: WIFE.number, text: "one more", cron: "0 9 * * *", kind: "message" }), /cancel one first/);
+    // Someone else, and tasks, have their own allowance.
+    createReminder({ chatId: "c", createdBy: ADMIN.number, text: "admin's", when: "2099-01-01T09:00" });
+    createReminder({ chatId: "c", createdBy: WIFE.number, text: "task", cron: "0 9 * * *", kind: "task" });
+    // A cancelled one frees a place.
+    db.prepare("UPDATE reminders SET active = 0 WHERE text = 'r0'").run();
+    createReminder({ chatId: "c", createdBy: WIFE.number, text: "one more", when: "2099-01-01T09:00" });
+  });
+
+  it("lets a guest in a group set only a few one-off reminders for that group", async () => {
+    const guest = { chatId: GROUP.id, isGroup: true, chatName: GROUP.name, sender: { name: "Tamu", number: "6289999999999", isContact: false } };
+    const asGuest = (input: Record<string, unknown>) => runTool("create_reminder", { text: "bayar kas", ...input }, { chat: guest, outbox });
+
+    for (const input of [{ repeat_cron: "0 8 * * *" }, { when: "2099-01-01T08:00", as_message: true }, { when: "2099-01-01T08:00", for_contact: WIFE.name }]) {
+      const refused = await asGuest(input);
+      assert.equal(refused.isError, true, JSON.stringify(input));
+      assert.match(refused.content, /Only known contacts/);
+    }
+    for (let i = 0; i < MAX_GUEST_REMINDERS; i++) assert.equal((await asGuest({ when: `2099-01-0${i + 1}T08:00` })).isError, false);
+    const fourth = await asGuest({ when: "2099-01-09T08:00" });
+    assert.equal(fourth.isError, true);
+    assert.match(fourth.content, /already have 3 reminders waiting/);
+    assert.deepEqual(
+      (db.prepare("SELECT chat_id, kind, cron FROM reminders").all() as object[]).map((r) => ({ ...r })),
+      Array.from({ length: MAX_GUEST_REMINDERS }, () => ({ chat_id: GROUP.id, kind: "reminder", cron: null })),
+    );
+  });
+
+  it("labels a scheduled message for someone else with who it is from", async () => {
+    const res = await runTool("create_reminder", { text: "Jangan lupa jemput Adik", when: "2099-01-01T15:00", as_message: true, for_contact: WIFE.name }, { chat: dm(ADMIN), outbox });
+    assert.equal(res.isError, false, res.content);
+    const own = await runTool("create_reminder", { text: "Catatan untuk diri sendiri", when: "2099-01-01T15:00", as_message: true, for_contact: ADMIN.name }, { chat: dm(ADMIN), outbox });
+    assert.equal(own.isError, false, own.content);
+    const reminder = await runTool("create_reminder", { text: "minum obat", when: "2099-01-01T15:00", for_contact: WIFE.name }, { chat: dm(ADMIN), outbox });
+    assert.equal(reminder.isError, false, reminder.content);
+
+    const { due } = db.prepare("SELECT MAX(due_at) AS due FROM reminders").get() as { due: number };
+    await fireDueReminders(outbox, new Date(due + 1000));
+    const byText = (a: { text: string }, b: { text: string }) => a.text.localeCompare(b.text);
+    assert.deepEqual(
+      sent.sort(byText),
+      [
+        { chatId: `${ADMIN.number}@s.whatsapp.net`, text: "Catatan untuk diri sendiri" },
+        { chatId: `${WIFE.number}@s.whatsapp.net`, text: `⏰ *Reminder:* minum obat (from ${ADMIN.name})` },
+        { chatId: `${WIFE.number}@s.whatsapp.net`, text: `📨 *From ${ADMIN.name}:*\nJangan lupa jemput Adik` },
+      ].sort(byText),
+    );
   });
 
   it("lets the admin schedule in a group from a private chat, and nobody else", async () => {

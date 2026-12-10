@@ -94,7 +94,9 @@ Friday only works (and only sends reminders) while it's running.
 **Groups:** add the bot's number to a group. Friday stays quiet unless someone **@mentions** it, **replies** to one of
 its messages, or starts a message with **"Friday,"** (or "hey Friday"). Anyone in the group can talk to it this way
 (set `GROUP_ACCESS=contacts` to limit it to your contacts). By default it reads only those messages; with `/context on`
-in a group it also reads the rest of the conversation there, so it knows what people were talking about.
+in a group it also reads the rest of the conversation there, so it knows what people were talking about. In a group,
+Friday sends nothing to another chat (a message, file or schedule for someone else) in an answer that includes other
+members' messages, a file, a quoted message or a web page; that can be asked for in a private chat.
 
 **Long conversations and memory:** a chat's conversation starts over after an hour of quiet or once it grows long
 (`SESSION_IDLE_HOURS`, `SESSION_MAX_TOKENS`), which keeps every message cheap. What carries over is the last few
@@ -103,7 +105,8 @@ folded into the next one each time, so a long conversation keeps its facts, deci
 Friday also learns lasting facts about the people (preferences, family names, birthdays…) and saves them as that chat's
 own memories, as if someone had said "remember this", so it knows them in every later conversation. At most 5 per
 conversation, and none once a chat has 60 memories; never shared to other chats, never passwords, card numbers or data
-from linked accounts. Ask "what do you remember about me?" to see them and "forget #12" to drop one.
+from linked accounts. Ask "what do you remember about me?" to see them and "forget #12" to drop one (memories shared
+in every chat only by the admin).
 `FRIDAY_AUTO_MEMORY=off` keeps only what people explicitly ask it to remember.
 
 Things to try:
@@ -118,24 +121,27 @@ Things to try:
 - "Remember that Sarah is allergic to peanuts"
 - "Tell Sarah I'll be home at 8"
 - *(in a group)* "@Friday see who can come to dinner on Saturday at 7" — sends a poll; later "@Friday who's coming?"
-- *(admin only)* "Post in the Kongkow group: we meet at 7" — Friday posts it as itself
+- *(admin only, in their private chat)* "Post in the Kongkow group: we meet at 7" — Friday posts it as itself
 - *(in a group)* "@Friday every Friday at 5pm make a poll on who's coming to futsal"
 - "Analisis BBCA harian dan buatkan trading plan", then "kenapa SL-nya di situ?"
 
 ### Schedules
 
-Anyone in the contacts can set these up, in their private chat or in a group (where they run in that group):
+Anyone in the contacts can set these up, in their private chat or in a group (where they run in that group). Someone
+in a group who isn't a contact can set up to 3 one-off reminders for that group, nothing repeating.
 
 - **Reminders** arrive as "⏰ Reminder: …".
 - **Scheduled messages** go out exactly as written: "every morning at 6 send 'Selamat pagi semua ☀️'". They cost nothing
-  when they go out.
+  when they go out. Reminders and scheduled messages repeat at most every 15 minutes, with 30 per person at most.
+  One set up for someone else arrives saying who it's from, as do files and pictures sent to someone else.
 - **Scheduled tasks** are instructions Friday carries out when they come due, as if the person who set them up had just
   asked: "every Friday at 5pm, send a poll on who's coming to futsal", "every weekday at 7, a summary of today's news",
   "on the 1st of every month, ask how much was spent on electricity". Each run is a Claude turn, so it costs like a
   message and counts toward that person's daily limit. Tasks repeat at most hourly, with 10 per person at most.
   A run that finds nothing worth saying (no votes yet, nothing new since what it said last time) sends nothing. They stop when their owner is removed, and they don't run while Friday is stopped (`/stop`).
 
-"What's scheduled?" lists them with their numbers; "cancel #12" stops one. The admin can also set them up for a group
+"What's scheduled?" lists them with their numbers; "cancel #12" stops one. In a group it lists only that group's, and
+people cancel only the ones they set up (the admin any of the group's). The admin can also set them up for a group
 from their private chat: "every Monday at 8, post 'Jangan lupa setor laporan' in the Kantor group".
 
 A message or task that comes due more than an hour late, because Friday was offline, is skipped until its next time.
