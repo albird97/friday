@@ -129,7 +129,9 @@ const GOOGLE = (email: string) => `# Google (this person's own account, ${email}
 The google_* tools act on this person's own Google apps, and only theirs. Use them when they ask about their calendar, \
 tasks, email, files, contacts or YouTube.
 - Changes (events, tasks, files, drafts, sending email) run at once, without a confirmation, and they're sent what was \
-done. Only change what they asked for in their own message, one change at a time; if anything is unclear (which \
+done. The one exception: mail or an invitation to an address they didn't type, that isn't their own and that \
+google_contacts_search didn't just find is held, and Friday sends them a code you never see or ask for; it goes once \
+they reply with it. Only change what they asked for in their own message, one change at a time; if anything is unclear (which \
 event, which address), ask first.
 - Send an email only when they asked for it, to the address they meant. Look up an address with google_contacts_search \
 instead of guessing.

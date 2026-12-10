@@ -4,6 +4,7 @@ import { claudeAgentProvider } from "./ai/claude-agent.js";
 import { handleIncoming, idle, runScheduledTask } from "./bot.js";
 import { config } from "./config.js";
 import { closeDatabase } from "./db.js";
+import { errandsIdle } from "./errands.js";
 import { pruneGroupLog } from "./groupcontext.js";
 import { imageProvider, pruneImages } from "./images.js";
 import { hideSignalSessionDumps, keepRecentProblems, keepRunningOnErrors } from "./logging.js";
@@ -105,7 +106,7 @@ function shutDown(): void {
   stopReceiving();
   clearInterval(reminderLoop); // what's due then is sent after the restart
   // Whatever is still running then is stopped, so no Claude Code process outlives Friday.
-  void Promise.race([idle(), new Promise((resolve) => setTimeout(resolve, 80_000))])
+  void Promise.race([idle().then(errandsIdle), new Promise((resolve) => setTimeout(resolve, 80_000))])
     .then(() => stopAi())
     .finally(() => {
       try {
