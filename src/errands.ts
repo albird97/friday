@@ -149,17 +149,22 @@ async function startErrand(input: z.infer<typeof StartInput>, chat: ChatContext,
     await sendFirst(id, input.number_source, outbox);
     return `Errand #${id} started: the first message was sent and they were shown it, so don't repeat it. Their replies are handled within the goal and mirrored here.`;
   }
-  const held = await askConfirmation(chat, outbox, {
-    summary:
-      `Mulai urusan dengan ${input.to_name} (+${number})? Nomor ini dicari Friday, bukan dari pesanmu, jadi periksa dulu.\n` +
-      (input.number_source ? `Nomor dari: ${input.number_source}\n` : "") +
-      `Tujuan: ${input.goal}\n\nPesan pertama (atas nama ${chat.sender.name}):\n${input.first_message}`,
-    run: async () => {
-      const errand = await sendFirst(id, input.number_source, outbox);
-      return `Urusan #${errand.id} dengan ${errand.target_name} dimulai.`;
-    },
-  });
-  return `Errand #${id} isn't started: you found the number, so the person has to confirm it first. ${held}`;
+  try {
+    const held = await askConfirmation(chat, outbox, {
+      summary:
+        `Mulai urusan dengan ${input.to_name} (+${number})? Nomor ini dicari Friday, bukan dari pesanmu, jadi periksa dulu.\n` +
+        (input.number_source ? `Nomor dari: ${input.number_source}\n` : "") +
+        `Tujuan: ${input.goal}\n\nPesan pertama (atas nama ${chat.sender.name}):\n${input.first_message}`,
+      run: async () => {
+        const errand = await sendFirst(id, input.number_source, outbox);
+        return `Urusan #${errand.id} dengan ${errand.target_name} dimulai.`;
+      },
+    });
+    return `Errand #${id} isn't started: you found the number, so the person has to confirm it first. ${held}`;
+  } catch (err) {
+    db.prepare("DELETE FROM errands WHERE id = ?").run(id); // the person was never asked, so nothing waits
+    throw err;
+  }
 }
 
 // --- The errand's own conversation ----------------------------------------------------------------------------------

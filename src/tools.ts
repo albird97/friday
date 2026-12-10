@@ -289,9 +289,8 @@ const BASE_TOOLS: Tool[] = [
       "people can cancel only the ones they set up; the admin can cancel any of the group's.",
     schema: z.object({ id: z.number().int() }),
     async run({ id }, ctx) {
-      const own = ctx.outbox.chatIdFor(ctx.chat.sender.number);
       // In a group, one member mustn't silence what another set up (the admin's announcements included).
-      const chats = !ctx.chat.isGroup ? [ctx.chat.chatId, own] : isAdmin(ctx.chat.sender.number) ? [ctx.chat.chatId, own] : [];
+      const chats = ctx.chat.isGroup && !isAdmin(ctx.chat.sender.number) ? [] : [ctx.chat.chatId, ctx.outbox.chatIdFor(ctx.chat.sender.number)];
       return cancelReminder(id, chats, ctx.chat.sender.number) ? `Cancelled reminder #${id}.` : `No active reminder #${id} that this person can cancel.`;
     },
   }),
