@@ -1,4 +1,4 @@
-import type { BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
+import type { BetaContentBlockParam, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import { notifySessionInvalidated, removeAgentTranscript } from "./ai/transcripts.js";
 import { config } from "./config.js";
 import { db } from "./db.js";
@@ -38,7 +38,24 @@ type Row = {
   tool_notes: string | null;
 };
 
+/**
+ * A stored conversation bigger than this isn't parsed: under Friday's 192 MB heap, parsing it (and mending every string
+ * in it) could crash the process, again on every message in that chat. Rows that big are from before saveSession kept
+ * old photos out; one PDF of the 20 MB a file may have is about 27 MB of base64.
+ */
+export const MAX_STORED_MESSAGES_BYTES = 32 * 1024 * 1024;
+
+/** Starts a too-big stored conversation over without reading it; its summary (in the row's own column) is kept. */
+function resetIfTooBig(chatId: string): void {
+  const size = db.prepare("SELECT length(CAST(messages AS BLOB)) AS bytes FROM sessions WHERE chat_id = ?").get(chatId) as { bytes: number } | undefined;
+  if (!size || size.bytes <= MAX_STORED_MESSAGES_BYTES) return;
+  console.warn(`[${chatId}] the stored conversation is ${Math.round(size.bytes / 1_048_576)} MB, too big to load safely; starting it over (its summary is kept).`);
+  db.prepare("UPDATE sessions SET messages = '[]', tokens = 0, updated_at = 0, tool_notes = NULL WHERE chat_id = ?").run(chatId);
+  notifySessionInvalidated(chatId);
+}
+
 export function loadSession(chatId: string): Session | undefined {
+  resetIfTooBig(chatId);
   const row = db
     .prepare("SELECT system, messages, tokens, updated_at, agent_session, summary, tool_notes FROM sessions WHERE chat_id = ?")
     .get(chatId) as Row | undefined;
@@ -57,6 +74,42 @@ export function loadSession(chatId: string): Session | undefined {
   };
 }
 
+/** What's kept of a photo or PDF (base64) once the conversation has moved past the message it came with. */
+function placeholder(block: BetaContentBlockParam): BetaContentBlockParam {
+  if (block.type === "image" && block.source.type === "base64") {
+    return { type: "text", text: "[An image they sent earlier, no longer attached to save space. Ask them to send it again if you need to look at it.]" };
+  }
+  if (block.type === "document" && block.source.type === "base64") {
+    const name = block.title ? ` "${block.title}"` : "";
+    return { type: "text", text: `[A PDF${name} they sent earlier, no longer attached to save space. Ask them to send it again if you need to read it.]` };
+  }
+  if (block.type === "tool_result" && Array.isArray(block.content)) {
+    return { ...block, content: block.content.map((b) => placeholder(b as BetaContentBlockParam)) as typeof block.content };
+  }
+  return block;
+}
+
+/** A user message's blocks, unless it's plain text; anything else (an assistant's or system message) is never trimmed. */
+const userBlocks = (m: BetaMessageParam): BetaContentBlockParam[] | undefined =>
+  m.role === "user" && Array.isArray(m.content) ? (m.content as BetaContentBlockParam[]) : undefined;
+
+/**
+ * The conversation as stored: photos and PDFs stay inline (as base64) only in the person's latest message, the one
+ * just answered, so a follow-up about it still sees it; earlier ones become a line saying what was there. Twenty photos
+ * kept whole made a row too big to load. The photo's own "[The photo above is image #N.]" note stays, and edit_image
+ * loads it by that number from src/images.ts. Removing a block changes the history Claude's prompt cache was written
+ * for, so the request after it rewrites the cache from there on: once per attachment, a turn after it's sent.
+ */
+export function withoutOldAttachments(messages: BetaMessageParam[]): BetaMessageParam[] {
+  // Tool results come back as user messages too; the person's own message is any other.
+  const fromPerson = (m: BetaMessageParam) => m.role === "user" && !userBlocks(m)?.every((b) => b.type === "tool_result");
+  const latest = messages.findLastIndex(fromPerson);
+  return messages.map((m, i) => {
+    const blocks = i < latest ? userBlocks(m) : undefined;
+    return blocks ? ({ ...m, content: blocks.map(placeholder) } as BetaMessageParam) : m;
+  });
+}
+
 export function saveSession(chatId: string, s: Session): void {
   db.prepare(
     `INSERT INTO sessions (chat_id, system, messages, tokens, updated_at, agent_session, summary, tool_notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -66,7 +119,7 @@ export function saveSession(chatId: string, s: Session): void {
   ).run(
     chatId,
     s.system,
-    JSON.stringify(s.messages),
+    JSON.stringify(withoutOldAttachments(s.messages)),
     s.tokens,
     s.updatedAt,
     s.agentSession ?? null,

@@ -12,7 +12,8 @@ and it can:
 - 📄 **Make documents** and send them as files: PDF, Word, Excel, CSV, PowerPoint
 - 🎨 **Create and edit pictures** — "draw a birthday card", or send a photo and say "make the background a beach"
 - 👀 **Read photos, PDFs and text files** you send, and **understand voice notes** (transcribed for free with Cloudflare;
-  Friday answers in text)
+  Friday answers in text). A photo or PDF stays in the conversation for the message it came with and the next one;
+  after that Friday only remembers it was sent (a photo can still be edited by its number for 30 days)
 - 🧠 **Remember things** you tell it (birthdays, preferences) across conversations
 - 📨 **Pass messages** to other people ("tell Sarah I'll be late")
 - 🏋️ **Log workouts in Hevy** from a message, a voice note or a photo of a gym notebook, build routines, track body
