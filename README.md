@@ -315,7 +315,11 @@ Friday sends into the group. Nothing else of onehub works there. Friday never ma
 The admin (and the numbers in `TUYA_USERS`) can ask Friday in their private chat to check or switch the devices in the
 home's Smart Life account: "matikan lampu teras", "AC kamar 24 derajat", "lampu mana yang masih nyala?". Never in
 groups, where anyone could switch things in the house. Friday lists the devices, reads a device's controls and sends
-commands; locks, garage doors and gates are read-only, whatever Claude asks.
+commands, checked against the values Tuya lists for each control. Locks, garage doors, gates and alarms are
+read-only, whatever Claude asks: by Tuya's category, and by name, for a gate wired to a plain relay or curtain motor
+(a whole word *pagar*, *gerbang*, *garasi*, *gate*, *garage*, *pintu*, *door*, *kunci*, *lock* or *alarm*). Add
+other devices in `TUYA_BLOCKED_DEVICES` (comma-separated ids or names). If the name rule catches something harmless
+("Lampu Pintu"), list it in `TUYA_ALLOWED_DEVICES`; that never unlocks a category or a blocked device.
 
 Tuya's app SDK only runs inside a phone app, so Friday goes through Tuya's cloud API instead (free, but the trial of
 the IoT Core service has to be extended every few months in the console):

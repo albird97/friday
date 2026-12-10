@@ -26,14 +26,24 @@ const DEVICES = [
   { id: "lamp2", name: "Lampu Kamar", category: "dj", product_name: "Smart Bulb", online: true, local_key: "SECRETKEY2", status: [{ code: "switch_led", value: true }] },
   { id: "plug1", name: "Colokan Dapur", category: "cz", online: false, local_key: "SECRETKEY3", status: [] },
   { id: "lock1", name: "Kunci Depan", category: "jtmspro", online: true, local_key: "SECRETKEY4", status: [{ code: "lock_motor_state", value: true }] },
+  // A gate on a curtain motor, a smoke alarm, a garden relay, and a lamp whose name trips the gate rule.
+  { id: "gate1", name: "Gerbang Depan", category: "cl", online: true, local_key: "K5", status: [] },
+  { id: "smoke1", name: "Sensor Asap", category: "ywbj", online: true, local_key: "K6", status: [] },
+  { id: "relay1", name: "Saklar Taman", category: "kg", online: true, local_key: "K7", status: [] },
+  { id: "lamp3", name: "Lampu Pintu", category: "dj", online: true, local_key: "K8", status: [] },
 ];
 const FUNCTIONS: Record<string, unknown[]> = {
   lamp1: [
     { code: "switch_led", type: "Boolean", values: "{}", name: "Switch" },
     { code: "bright_value_v2", type: "Integer", values: '{"min":10,"max":1000,"scale":0,"step":1}', name: "Brightness" },
+    { code: "work_mode", type: "Enum", values: '{"range":["white","colour"]}' },
   ],
   lamp2: [{ code: "switch_led", type: "Boolean", values: "{}" }],
   lock1: [{ code: "remote_unlock", type: "Boolean", values: "{}" }],
+  gate1: [{ code: "control", type: "Enum", values: '{"range":["open","stop","close"]}' }],
+  smoke1: [{ code: "muffling", type: "Boolean", values: "{}" }],
+  relay1: [{ code: "switch_1", type: "Boolean", values: "{}" }],
+  lamp3: [{ code: "switch_led", type: "Boolean", values: "{}" }],
 };
 
 const realFetch = globalThis.fetch;
@@ -94,7 +104,7 @@ describe("Smart Life devices", () => {
   it("lists devices with their state, never their local keys", async () => {
     const result = await run("smartlife_devices", {});
     assert.equal(result.isError, false);
-    assert.match(result.content, /4 devices/);
+    assert.match(result.content, /8 devices/);
     assert.match(result.content, /Lampu Teras \(Smart Bulb\) · id lamp1 · online · switch_led=false/);
     assert.match(result.content, /Colokan Dapur · id plug1 · OFFLINE/);
     assert.doesNotMatch(result.content, /SECRETKEY/);
@@ -139,5 +149,45 @@ describe("Smart Life devices", () => {
 
   it("signs query parameters in key order", () => {
     assert.equal(signature("GET", "/v1.0/x?b=2&a=1", "", "1", "n"), signature("GET", "/v1.0/x?a=1&b=2", "", "1", "n"));
+  });
+
+  it("refuses values outside a control's type or range, before sending anything", async () => {
+    const send = (commands: unknown[]) => run("smartlife_control", { device: "Lampu Teras", commands });
+    assert.match((await send([{ code: "bright_value_v2", value: 5000 }])).content, /bright_value_v2 takes 10 to 1000, not 5000/);
+    assert.match((await send([{ code: "switch_led", value: "on" }])).content, /switch_led takes true or false/);
+    assert.match((await send([{ code: "work_mode", value: "party" }])).content, /work_mode takes one of white, colour/);
+    assert.equal(commandsSent().length, 0);
+    assert.equal((await send([{ code: "work_mode", value: "colour" }])).isError, false);
+  });
+});
+
+describe("Smart Life read-only devices", () => {
+  const control = (device: string, code: string, value: unknown) => run("smartlife_control", { device, commands: [{ code, value }] });
+
+  beforeEach(() => {
+    delete process.env.TUYA_BLOCKED_DEVICES;
+    delete process.env.TUYA_ALLOWED_DEVICES;
+  });
+
+  it("never controls a gate named as one, whatever its category, or an alarm", async () => {
+    assert.match((await control("Gerbang Depan", "control", "open")).content, /read-only here: its name says/);
+    assert.match((await control("Sensor Asap", "muffling", true)).content, /read-only here: it's a lock, door or gate, or an alarm/);
+    assert.match((await control("Lampu Pintu", "switch_led", true)).content, /read-only/);
+    assert.equal(commandsSent().length, 0);
+    assert.match((await run("smartlife_device", { device: "gerbang" })).content, /· read-only[\s\S]*Read-only \(its name says/);
+    assert.match((await run("smartlife_devices", {})).content, /Gerbang Depan · id gate1 · online · read-only/);
+  });
+
+  it("blocks the devices in TUYA_BLOCKED_DEVICES, and lets TUYA_ALLOWED_DEVICES lift the name rule only", async () => {
+    assert.equal((await control("Saklar Taman", "switch_1", true)).isError, false);
+    process.env.TUYA_BLOCKED_DEVICES = "relay1, Lampu Teras";
+    assert.match((await control("Saklar Taman", "switch_1", false)).content, /the admin made it read-only/);
+    assert.match((await control("lampu teras", "switch_led", true)).content, /the admin made it read-only/);
+
+    process.env.TUYA_ALLOWED_DEVICES = "lamp3,sensor asap,Lampu Teras";
+    assert.equal((await control("Lampu Pintu", "switch_led", true)).isError, false, "a false positive of the name rule");
+    assert.match((await control("Sensor Asap", "muffling", true)).content, /read-only/, "not a category");
+    assert.match((await control("lampu teras", "switch_led", true)).content, /the admin made it read-only/, "nor the block list");
+    assert.deepEqual(commandsSent().map((c) => c.path), ["/v1.0/devices/relay1/commands", "/v1.0/devices/lamp3/commands"]);
   });
 });
