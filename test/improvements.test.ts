@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, it } from "node:test";
+import { respond } from "../src/agent.js";
 import { handleIncoming, type Incoming } from "../src/bot.js";
 import { readCgroupMemory } from "../src/cgroup.js";
 import { config } from "../src/config.js";
@@ -105,16 +106,20 @@ describe("live progress updates on slow tool turns", () => {
 
   it("sends a progress note when a tool runs past the threshold and edits it into the final reply", async () => {
     const prevDelay = config.FRIDAY_PROGRESS_AFTER_SECONDS;
-    config.FRIDAY_PROGRESS_AFTER_SECONDS = 1;
+    config.FRIDAY_PROGRESS_AFTER_SECONDS = 0.01;
     try {
       const progressEvents: string[] = [];
       const plainSent: string[] = [];
+      let progressShown!: () => void;
+      const shown = new Promise<void>((resolve) => (progressShown = resolve));
+      let typingCalls = 0;
       const outbox: Outbox = {
         async sendText(_chatId, text) {
           plainSent.push(text);
         },
         async sendProgress(_chatId, text) {
           progressEvents.push(`start:${text}`);
+          progressShown();
           return {
             async update(next) {
               progressEvents.push(`update:${next}`);
@@ -127,25 +132,17 @@ describe("live progress updates on slow tool turns", () => {
         },
         async sendFile() {},
         async sendImage() {},
-        async typing() {},
+        // The step after the tool (the second) waits until the progress note is out, as a slow step would: no timing race.
+        typing: async () => {
+          if (++typingCalls === 2) await Promise.race([shown, new Promise((r) => setTimeout(r, 5_000))]); // a bound, not a margin
+        },
         chatIdFor: (n) => `${n}@s.whatsapp.net`,
       };
 
-      // Tool call followed by a delayed final reply (> 1s) so the progress timer fires.
       claude.replies.push(
         { content: [{ type: "tool_use", id: "toolu_1", name: "list_reminders", input: {} }], stop_reason: "tool_use" },
         { content: [{ type: "text", text: "Tidak ada pengingat." }], stop_reason: "end_turn" },
       );
-
-      // Delay the second API reply slightly past 1 second by wrapping fetch? Instead, hold the tool via remember/list or setTimeout:
-      // Actually use a second tool call with a slow fake typing? Even cleaner: test directly through respond() with a slow tool via converse()!
-      const { respond } = await import("../src/agent.js");
-      // Make typing() wait 1100ms on the second call so the 1s timer triggers while the tool turn is active.
-      let typingCalls = 0;
-      outbox.typing = async () => {
-        typingCalls++;
-        if (typingCalls === 2) await new Promise((r) => setTimeout(r, 1150));
-      };
       await respond(
         { chatId: `${ADMIN.number}@s.whatsapp.net`, isGroup: false, chatName: ADMIN.name, sender: { ...ADMIN, isContact: true } },
         [{ type: "text", text: "cek pengingat" }],

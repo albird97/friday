@@ -120,10 +120,13 @@ export async function runScheduledTask(task: Reminder, outbox: Outbox): Promise<
   const isGroup = task.chat_id.endsWith("@g.us");
   const last =
     task.last_said === null ? "" : task.last_said ? ` Your message the last time it ran: "${clip(task.last_said, 1500)}"` : " The last time it ran you sent nothing.";
-  // What Friday sends this time is kept, so the next run can tell what's new and stay quiet otherwise.
+  // What Friday sends this time is kept, so the next run can tell what's new and stay quiet otherwise. No "⏳" progress
+  // note: nobody is waiting, it would be edited into the answer behind this record's back, and a run with nothing to
+  // say would leave it in the chat.
   const said: string[] = [];
+  const { sendProgress: _noProgress, ...quiet } = outbox;
   const watching: Outbox = {
-    ...outbox,
+    ...quiet,
     sendText: (chatId, text, replyTo) => {
       if (chatId === task.chat_id) said.push(text);
       return outbox.sendText(chatId, text, replyTo);

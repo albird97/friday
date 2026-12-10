@@ -107,7 +107,9 @@ own memories, as if someone had said "remember this", so it knows them in every 
 conversation, and none once a chat has 60 memories; never shared to other chats, never passwords, card numbers or data
 from linked accounts. Ask "what do you remember about me?" to see them and "forget #12" to drop one (memories shared
 in every chat only by the admin).
-`FRIDAY_AUTO_MEMORY=off` keeps only what people explicitly ask it to remember.
+`FRIDAY_AUTO_MEMORY=off` keeps only what people explicitly ask it to remember. If an answer breaks off with an error
+after Friday already did something (passed a message on, set a reminder), it says what was done and keeps that in the
+conversation, so asking again doesn't do it twice.
 
 Things to try:
 

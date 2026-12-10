@@ -12,7 +12,8 @@ export interface AiProvider {
   /**
    * Answers the user message at the end of `session.messages`, running tools through `conv` and saying the reply with
    * `conv.say`. Appends what the conversation gained to `session` (and sets its token count). Returns false when Claude
-   * refused. Throws on failure; the caller then keeps the stored session as it was.
+   * refused. Throws on failure; the caller then keeps the stored session as it was, or, when the turn had already said or
+   * done something, saves the message with a note of what was done in place of the answer.
    */
   runTurn(session: Session, conv: Conversation): Promise<boolean>;
   /** Problems that stop this provider from working, found without calling Claude (startup and health checks). */

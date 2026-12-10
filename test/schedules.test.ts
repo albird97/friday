@@ -2,6 +2,7 @@ import { ADMIN, claude, WIFE } from "./setup.js";
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { runScheduledTask } from "../src/bot.js";
+import { config } from "../src/config.js";
 import { db } from "../src/db.js";
 import { createReminder, fireDueReminders, listReminders, MAX_GUEST_REMINDERS, MAX_SCHEDULES, type Reminder } from "../src/reminders.js";
 import { runTool } from "../src/tools.js";
@@ -200,5 +201,42 @@ describe("scheduled messages and tasks", () => {
     await runScheduledTask(task, outbox);
     assert.equal(claude.requests.length, 0);
     assert.equal(listReminders(["chat-a"], "x").length, 0);
+  });
+
+  it("sends no progress note for a task, so what it said is all recorded and a quiet run leaves nothing behind", async () => {
+    const before = config.FRIDAY_PROGRESS_AFTER_SECONDS;
+    config.FRIDAY_PROGRESS_AFTER_SECONDS = 0.01;
+    const progress: string[] = [];
+    let typing = 0;
+    const slow: Outbox = {
+      ...outbox,
+      // Every second step waits long past the progress threshold, while a tool runs.
+      typing: async () => void (++typing % 2 === 0 && (await new Promise((r) => setTimeout(r, 100)))),
+      sendProgress: async (_chatId, text) => {
+        progress.push(text);
+        return { update: async () => {}, replace: async (final) => (progress.push(`replaced: ${final}`), true) };
+      },
+    };
+    const task = createReminder({ chatId: GROUP.id, createdBy: ADMIN.number, text: "cek pengingat grup", cron: "0 * * * *", kind: "task", chatName: GROUP.name });
+    const row = () => db.prepare("SELECT * FROM reminders WHERE id = ?").get(task.id) as Reminder;
+    const toolTurn = (reply: string) =>
+      claude.replies.push(
+        { content: [{ type: "tool_use", id: "toolu_1", name: "list_reminders", input: {} }], stop_reason: "tool_use" },
+        { content: [{ type: "text", text: reply }], stop_reason: "end_turn" },
+      );
+    try {
+      toolTurn("Ada 1 jadwal di grup ini.");
+      await runScheduledTask(row(), slow);
+      assert.deepEqual(sent, [{ chatId: GROUP.id, text: "Ada 1 jadwal di grup ini." }]);
+      assert.equal(row().last_said, "Ada 1 jadwal di grup ini.");
+
+      toolTurn("[skip]");
+      await runScheduledTask(row(), slow);
+      assert.equal(sent.length, 1, "a quiet run sends nothing");
+      assert.equal(row().last_said, "");
+      assert.deepEqual(progress, [], "no ⏳ note, neither edited into the answer nor left behind");
+    } finally {
+      config.FRIDAY_PROGRESS_AFTER_SECONDS = before;
+    }
   });
 });

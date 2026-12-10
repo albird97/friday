@@ -13,7 +13,7 @@ import { carryOver } from "./ai/summary.js";
 import { logTool } from "./ai/toollog.js";
 import { removeAgentTranscript } from "./ai/transcripts.js";
 import { config } from "./config.js";
-import { chunk, SKIP, toWhatsApp } from "./format.js";
+import { chunk, clip, SKIP, toWhatsApp } from "./format.js";
 import { memoriesFor, SHARED } from "./memory.js";
 import { currentModel, personOf } from "./model.js";
 import { aiFallbackStats, recordFallback, recordTool, recordTurn, type Outcome } from "./monitor.js";
@@ -230,6 +230,30 @@ function errorReply(err: unknown): string {
   return "Sorry, something went wrong on my side. Please try again.";
 }
 
+/** A tool result's first sentence on one line: what it did, without the hints meant for Claude. */
+const firstSentence = (text: string) => clip(text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s/)[0], 160);
+
+/** Stands in for a failed turn's answer in the session, so Friday knows later what it had already done. */
+function partialNote(done: { tool: string; result: string }[], said: string[]): string {
+  const did = done.map((d) => `- ${d.tool}: ${firstSentence(d.result)}`).join("\n");
+  const told = said.map((s) => `"${clip(s.replace(/\s+/g, " ").trim(), 300)}"`).join(" ");
+  return (
+    "[My answer to this message failed partway through with an error.\n" +
+    (did ? `Already done before it failed:\n${did}\n` : "") +
+    (told ? `Already said: ${told}\n` : "") +
+    "Nothing else was done. If they ask again, don't redo what's listed here.]"
+  );
+}
+
+/** What the person is told when a turn fails after it already said or did something. */
+function partialReply(done: { tool: string; result: string }[]): string {
+  const did = done.map((d) => `- ${firstSentence(d.result)}`).join("\n");
+  return (
+    (did ? `Something went wrong partway through. This was already done:\n${did}\n` : "Something went wrong partway through, after what I already said above. ") +
+    "The rest didn't happen. Tell me what's still needed rather than sending the same request again, so nothing is done twice."
+  );
+}
+
 /** Runs one provider's turn. Only claude-agent-sdk keeps its own copy of the conversation, so any other turn ends it. */
 function turnWith(provider: AiProvider, session: Session, conv: Conversation): Promise<boolean> {
   if (provider.name !== "claude-agent-sdk") delete session.agentSession;
@@ -266,12 +290,27 @@ async function converseNow(conv: Conversation, content: BetaContentBlockParam[])
   const storedAgentSession = previous?.agentSession;
   session.messages.push({ role: "user", content });
 
-  // Whether this turn said or did anything yet: after that, a fallback could say or do it twice.
+  // Whether this turn said or did anything yet: after that, a fallback could say or do it twice. What it did and said is
+  // kept, so that a turn failing after it can tell the person and keep it in the conversation.
   let acted = false;
+  const done: { tool: string; result: string }[] = [];
+  const said: string[] = [];
   const tracked: Conversation = {
     ...conv,
-    say: (text) => ((acted = true), conv.say(text)),
-    runTool: (name, input) => ((acted = true), conv.runTool(name, input)),
+    say: (text) => ((acted = true), said.push(text), conv.say(text)),
+    runTool: async (name, input) => {
+      acted = true;
+      const result = await conv.runTool(name, input);
+      if (!result.isError) done.push({ tool: name, result: result.content });
+      return result;
+    },
+  };
+
+  const save = () => {
+    session.updatedAt = Date.now();
+    saveSession(conv.key, session);
+    // A new session (or the other provider) replaced Claude Code's copy: it goes now, as Friday's own did.
+    if (storedAgentSession && storedAgentSession !== session.agentSession) removeAgentTranscript(storedAgentSession);
   };
 
   const { primary, fallback } = aiProviders();
@@ -295,16 +334,26 @@ async function converseNow(conv: Conversation, content: BetaContentBlockParam[])
       session.messages.length = checkpoint; // forget the refused exchange
       if (session === previous && session.agentSession === agentSession) return; // nothing new to save
     }
-    session.updatedAt = Date.now();
-    saveSession(conv.key, session);
-    // A new session (or the other provider) replaced Claude Code's copy: it goes now, as Friday's own did.
-    if (storedAgentSession && storedAgentSession !== session.agentSession) removeAgentTranscript(storedAgentSession);
+    save();
   } catch (err) {
     outcome = "failed";
     failure = err;
     console.error(`[${conv.label}] turn failed (${primary.name}${fallback ? `, fallback ${fallback.name}` : ""})`, err instanceof AiError ? `${err.kind}: ${err.message}` : err);
-    // The stored session is untouched, so the next message picks up from before this one.
-    await conv.problem(errorReply(err)).catch(() => {});
+    if (!acted) {
+      // The stored session is untouched, so the next message picks up from before this one.
+      await conv.problem(errorReply(err)).catch(() => {});
+      return;
+    }
+    // Something was already said or done: forgetting the turn would have a retry do it twice. The session keeps the
+    // message and what was done (not the half-finished steps, which the API wouldn't take back), and the person is told.
+    session.messages.length = checkpoint + 1;
+    session.messages.push({ role: "assistant", content: [{ type: "text", text: partialNote(done, said) }] });
+    try {
+      save();
+    } catch (saveErr) {
+      console.error(`[${conv.label}] couldn't save what the failed turn did`, saveErr);
+    }
+    await conv.problem(partialReply(done)).catch(() => {});
   } finally {
     const { number, name } = conv.usageBy;
     recordTurn({ at: started, chatId: conv.key, chatName: conv.label, number, name, ms: Date.now() - started, outcome }, failure);

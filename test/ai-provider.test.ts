@@ -361,7 +361,9 @@ describe("claude-agent-sdk failures (scripted SDK)", () => {
     assert.equal((agentDeps.query as any).calls.length, 1);
     assert.equal(claude.requests.length, 0);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM memories WHERE fact = 'Albert suka kopi tubruk'").get() as { n: number }).n, 1);
-    assert.deepEqual(textsTo(ADMIN), ["Claude is having trouble right now. Try again in a moment."]);
+    assert.equal(textsTo(ADMIN).length, 1);
+    assert.match(textsTo(ADMIN)[0], /^Something went wrong partway through\. This was already done:\n- Saved memory #\d+ \(private\)\.\nThe rest didn't happen\./);
+    assert.match(JSON.stringify(loadSession(chatOf(ADMIN))!.messages), /ingat: kopi tubruk[\s\S]*Already done before it failed:\\n- remember: Saved memory/);
   });
 
   it("falls back to the Messages API when Claude Code can't run", async () => {
