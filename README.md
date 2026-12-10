@@ -147,12 +147,12 @@ Reminders are still sent late.
 |---|---|
 | `/help` | What Friday can do |
 | `/reset` | Start a fresh conversation (memories and reminders are kept) |
-| `/id` | Show this chat's id and your number |
+| `/id` | Show this chat's id and your number (asked in a group, the answer comes in your private chat) |
 | `/hevy` | Link your own Hevy account (`/hevy <api key>`; `/hevy putus` unlinks it) |
 | `/usage` | *(admin)* Claude usage per person, today and this month: estimated dollars (list prices) and tokens |
 | `/contacts` | *(admin)* Who can use Friday |
-| `/add <name> <number>` | *(admin)* Let someone use Friday and send them a welcome message listing what it can do, e.g. `/add Mom 6281234567890` |
-| `/remove <name>` | *(admin)* Remove someone added with `/add` |
+| `/add <name> <number>` | *(admin)* Let someone use Friday and send them a welcome message listing what it can do, e.g. `/add Mom 6281234567890`. The number needs its country code: one starting with 0 is refused |
+| `/remove <name>` | *(admin)* Remove someone added with `/add`. Their reminders, scheduled messages and tasks stop (also those others set up for their private chat), and their memories, conversations, chat settings, errands, Spotify shares, access request and linked accounts are deleted. Their usage figures stay. The reply says what went |
 | `/katalog` | *(admin)* Put the features in `catalog/items.json` into Friday's WhatsApp Business catalog (adds new items, updates changed ones; WhatsApp reviews each) |
 | `/umumkan <text>` | *(admin, private chat)* Send this text as is to every contact, with no sender label, one every few seconds, then report who got it. It goes out at once with no preview. Friday is told about it the next time each person writes, so it understands replies |
 
@@ -163,9 +163,9 @@ Not listed in `/help` (admin only; answers always go to the admin's private chat
 | `/status` | Uptime, running version, model, memory and database size, active reminders, today's and this month's estimated cost (also in rupiah, `USD_TO_IDR`), and what is paused |
 | `/diam [30m \| 2j \| 1h]` | In a group: Friday ignores that group for a while (default 1 hour, at most 7 days; `h` = hari, days) |
 | `/bangun` | In a group: end its `/diam` early |
-| `/context [on \| off]` | In a group: Friday also reads the messages that don't call it and hands them to Claude with the next one that does, so it follows the conversation. Announced in the group when turned on or off. It keeps the last 50 from the past 24 hours; text only (photos, files and voice notes are noted, not opened). Off deletes what was kept |
+| `/context [on \| off]` | In a group: Friday also reads the messages that don't call it and hands them to Claude with the next one that does, so it follows the conversation. Announced in the group when turned on or off. It keeps the last 50 from the past 24 hours (older ones are deleted every hour); text only (photos, files and voice notes are noted, not opened), never from people switched off in the dashboard, and with anything shaped like a Hevy key blanked out. Off deletes what was kept |
 | `/switch [semua] [opus \| sonnet \| haiku \| fable \| default]` | Change the Claude model of the chat it's sent in, private or group (in a group the details go to the admin privately and the group gets a one-line confirmation); `default` goes back to the model every chat uses. Fable is the most capable and costs about 2.5× Opus per token. `/switch semua …` changes that default for every chat without its own choice. Always the family's newest version: Friday looks it up now and daily, and tells the admin when the default moves up. Each changed chat continues from a short recap. `/switch` alone shows the current model. People listed in `SWITCH_USERS` can use it in their own private chat |
-| `/stop` | Emergency stop: Friday ignores every chat (errand replies included) and skips scheduled tasks until `/lanjut`. Reminders and scheduled messages still go out |
+| `/stop` | Emergency stop: Friday ignores every chat (errand replies included) and skips scheduled tasks until `/lanjut`. Reminders and scheduled messages still go out. The admin's commands still work, but nothing else of theirs is answered, not even text starting with "/" (the same in a group under `/diam`) |
 | `/lanjut` | Undo `/stop` |
 | `/style [chill \| formal \| funny \| ngeyel \| normal]` | How Friday talks in this chat (group or private). `ngeyel` is devil's advocate: it argues against whatever is said, but still does tasks properly, never invents facts, answers in one voice (no separate "serious" part) and on health, safety, legal and money always argues for the careful side. Takes effect from the next message; `/style` alone shows the current one |
 | `/backup` | Send the admin a copy of Friday's database (contacts, memories, reminders, polls, conversations, usage; not the WhatsApp login) |
@@ -317,7 +317,8 @@ ignored in private chats; Friday logs their number so you can `/add` them.
 
 The website's "Minta akses" button opens WhatsApp with a sentence already typed. Friday answers that sentence once per
 number with a fixed text (no Claude, no cost) and tells the admin, who decides with `/add`.
-`ACCESS_REQUEST_DAILY_LIMIT` (20 by default) caps how many it answers per day.
+`ACCESS_REQUEST_DAILY_LIMIT` (20 by default) caps how many it answers per day. A request is forgotten once the person
+is added, or after 30 days.
 
 ## Google apps
 
@@ -355,7 +356,8 @@ Anyone who uses [Hevy](https://www.hevyapp.com) with Hevy Pro can link their own
 chat, copy the API key from [hevy.com/settings?developer](https://hevy.com/settings?developer), and send
 `/hevy <api key>` (or just paste the key). Friday checks the key with Hevy and keeps it
 encrypted with `GOOGLE_TOKEN_KEY`, which is all the setup Hevy needs. The key is handled before Claude, so it never
-reaches Claude or the chat history. `/hevy putus` forgets it.
+reaches Claude or the chat history. `/hevy putus` forgets it. A key posted in a group, calling Friday or not, gets a
+warning to delete it and make a new one, and is never kept for `/context`.
 
 Then, in that private chat only:
 
@@ -493,7 +495,8 @@ only for your own use of its apps, not for a service that answers other people. 
 ## Settings
 
 All settings live in `.env` — see [`.env.example`](.env.example) for the full list (model, thinking effort, timezone,
-bot name, limits). Restart Friday after changing them.
+bot name, limits). Restart Friday after changing them. A number left empty (`DAILY_MESSAGE_LIMIT=`) uses its default;
+write `0` to turn a limit off.
 
 ## Your data
 
@@ -506,6 +509,14 @@ Everything is in `data/` (not committed to git):
   deleted once the chat's session ends
 
 Back up `data/` to keep everything when moving machines.
+
+When it's stopped (`restart`, `update`, Ctrl+C), Friday stops taking in new messages, which WhatsApp keeps and delivers
+again once it's back, finishes the replies in progress (80 seconds at most), and closes `friday.db` so no
+`friday.db-wal` is left behind. An error nobody expected is logged (and shown on the dashboard) instead of stopping
+Friday, and a message still not handled after three times `FRIDAY_AI_TIMEOUT_SECONDS` (30 minutes by default) stops
+holding up its chat: the person is asked to send it again. If the WhatsApp connection drops it reconnects by itself, waiting longer after each failed try (3 seconds up to
+5 minutes). When another copy of Friday or WhatsApp Web takes over the login, or WhatsApp refuses the number, it waits
+5 minutes before trying again (up to 30), and the dashboard says which it is.
 
 ## Website
 

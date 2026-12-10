@@ -108,10 +108,58 @@ async function webVersion() {
   return (await fetchLatestBaileysVersion()).version;
 }
 
+// Reconnecting: quickly at first, then less and less often, so a long outage doesn't hammer WhatsApp. "Replaced" (440:
+// another copy of Friday, or WhatsApp Web, took over the login) and "forbidden" (403: WhatsApp refused this number)
+// won't fix themselves in seconds, and two copies retrying fast would keep kicking each other off, so those start slow.
+const FIRST_DELAY_MS = 3000;
+const MAX_DELAY_MS = 5 * 60_000;
+const SLOW_FIRST_DELAY_MS = 5 * 60_000;
+const SLOW_MAX_DELAY_MS = 30 * 60_000;
+
+/** What a closed connection means for the dashboard, from its disconnect status code. */
+export function closedState(status: number | undefined): "loggedOut" | "replaced" | "forbidden" | "closed" {
+  if (status === DisconnectReason.loggedOut) return "loggedOut";
+  if (status === DisconnectReason.connectionReplaced) return "replaced";
+  if (status === DisconnectReason.forbidden) return "forbidden";
+  return "closed";
+}
+
+/**
+ * How long to wait before reconnecting after the `attempt`-th close in a row (0 = the first since the connection was
+ * last open). Doubles each time up to a cap, with ±20% jitter so retries don't line up. A restart WhatsApp asks for
+ * happens at once, and a log-out waits 3 s for the new QR code, as before.
+ */
+export function reconnectDelay(attempt: number, status: number | undefined, random = Math.random): number {
+  if (status === DisconnectReason.restartRequired) return 0;
+  if (status === DisconnectReason.loggedOut) return FIRST_DELAY_MS;
+  const slow = status === DisconnectReason.connectionReplaced || status === DisconnectReason.forbidden;
+  const [first, max] = slow ? [SLOW_FIRST_DELAY_MS, SLOW_MAX_DELAY_MS] : [FIRST_DELAY_MS, MAX_DELAY_MS];
+  const base = Math.min(max, first * 2 ** Math.min(attempt, 20));
+  return Math.round(base * (0.8 + 0.4 * random()));
+}
+
+let stopReceivingNow: (() => void) | undefined;
+
+/**
+ * For shutting down: WhatsApp stops handing Friday new messages, while replies in progress can still be sent. New
+ * messages aren't acknowledged, so WhatsApp delivers them again once Friday is back, and a connection that closes
+ * isn't reopened. The login is kept.
+ */
+export function stopReceiving(): void {
+  stopReceivingNow?.();
+}
+
 /** Connects to WhatsApp as a linked device and feeds incoming messages to `onMessage`. */
 export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) => void): Promise<Outbox> {
   let sock: WASocket;
   const groupNames = new Map<string, string>();
+  let closesInARow = 0;
+  let stopping = false;
+  stopReceivingNow = () => {
+    stopping = true;
+    // Baileys acknowledges a message as it reads it; without its listener it reads none, so none is acknowledged.
+    sock.ws.removeAllListeners("CB:message");
+  };
 
   const outbox: Outbox = {
     async sendText(chatId, text, quote) {
@@ -314,6 +362,17 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
     };
   }
 
+  /** A reconnect that fails before a connection even starts is retried later, instead of leaving Friday offline. */
+  function reconnectIn(delay: number): void {
+    setTimeout(() => {
+      if (stopping) return;
+      connect().catch((err) => {
+        console.error("Couldn't reconnect to WhatsApp", err);
+        reconnectIn(reconnectDelay(closesInARow++, undefined));
+      });
+    }, delay);
+  }
+
   async function connect(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
     const version = await webVersion();
@@ -341,20 +400,30 @@ export async function startWhatsApp(onMessage: (msg: Incoming, outbox: Outbox) =
         qrcode.generate(qr, { small: true });
       }
       if (connection === "open") {
+        closesInARow = 0;
         const number = jidDecode(current.user!.id)?.user;
         noteWhatsApp("open", number);
         console.log(`✅ Connected to WhatsApp as +${number}`);
       }
       if (connection === "close") {
         const status = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
-        noteWhatsApp(status === DisconnectReason.loggedOut ? "loggedOut" : "closed", String(status ?? "unknown"));
-        if (status === DisconnectReason.loggedOut) {
+        const state = closedState(status);
+        noteWhatsApp(state, String(status ?? "unknown"));
+        if (stopping) return; // shutting down: stay closed
+        const delay = reconnectDelay(closesInARow++, status);
+        const wait = delay >= 60_000 ? `${Math.round(delay / 60_000)} min` : `${Math.round(delay / 1000)} s`;
+        if (state === "loggedOut") {
+          closesInARow = 0;
           console.log("WhatsApp logged this device out. Clearing the old login; scan the new QR code to link again.");
           fs.rmSync(config.authDir, { recursive: true, force: true });
+        } else if (state === "replaced") {
+          console.error(`WhatsApp connection replaced (440): another copy of Friday or WhatsApp Web took over this login. Retrying in ${wait}.`);
+        } else if (state === "forbidden") {
+          console.error(`WhatsApp refused this number (403). Retrying in ${wait}; check the bot's phone.`);
         } else {
-          console.log(`WhatsApp connection closed (${status ?? "unknown reason"}), reconnecting…`);
+          console.log(`WhatsApp connection closed (${status ?? "unknown reason"}), reconnecting in ${wait}…`);
         }
-        setTimeout(() => void connect(), status === DisconnectReason.restartRequired ? 0 : 3000);
+        reconnectIn(delay);
       }
     });
     // Only the admin may add Friday to groups: anyone else's group is left at once (every message there costs Claude

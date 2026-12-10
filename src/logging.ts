@@ -60,3 +60,20 @@ export function keepRecentProblems(): void {
 export function recentProblems(): Problem[] {
   return [...problems].reverse();
 }
+
+// Node exits on an error nobody caught, taking every chat's reply in progress with it, for one failed database
+// connection or aborted web request. Friday logs it instead (to the dashboard's problem log too) and carries on.
+
+export function logUnhandledRejection(reason: unknown): void {
+  console.error("Unhandled error (Friday keeps running):", reason);
+}
+
+export function logUncaughtException(err: unknown): void {
+  console.error("Uncaught exception (Friday keeps running):", err);
+}
+
+/** Safe to call once at startup. */
+export function keepRunningOnErrors(): void {
+  process.on("unhandledRejection", logUnhandledRejection);
+  process.on("uncaughtException", logUncaughtException);
+}

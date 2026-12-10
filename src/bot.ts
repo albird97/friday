@@ -72,11 +72,34 @@ export async function idle(): Promise<void> {
   while (queues.size > 0) await Promise.allSettled([...queues.values()]);
 }
 
+/**
+ * How long one message may hold up its chat. Well past a turn's own time limit (a fallback provider may get a second
+ * one), so it only ever catches a handler that is stuck for good: without it the chat would stay silent until restart.
+ */
+const STUCK_MS = 3 * config.FRIDAY_AI_TIMEOUT_SECONDS * 1000;
+
+/** Waits for `handling`, or gives up after `stuckAfterMs`: logs it and tells the person, so the chat can move on. */
+async function watchdog(handling: Promise<void>, msg: Incoming, outbox: Outbox, stuckAfterMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const stuck = new Promise<"stuck">((resolve) => (timer = setTimeout(() => resolve("stuck"), stuckAfterMs)));
+  try {
+    if ((await Promise.race([handling, stuck])) !== "stuck") return;
+  } finally {
+    clearTimeout(timer);
+  }
+  // Whatever it was doing may still finish later; it just no longer holds up the chat.
+  handling.catch((err) => console.error(`[${msg.chat.chatName}] a message given up on failed afterwards`, err));
+  console.error(`[${msg.chat.chatName}] handling a message took over ${Math.round(stuckAfterMs / 60_000)} min; moving on to the chat's next message.`);
+  if (msg.addressed && !msg.isScheduledTask) {
+    await outbox.sendText(msg.chat.chatId, "⚠️ Maaf, ada yang macet waktu memproses pesanmu tadi. Coba kirim lagi ya.", msg.chat.replyTo).catch(() => {});
+  }
+}
+
 /** Handles messages one at a time per chat, so a conversation never runs two turns at once. */
-export function handleIncoming(msg: Incoming, outbox: Outbox): Promise<void> {
+export function handleIncoming(msg: Incoming, outbox: Outbox, stuckAfterMs = STUCK_MS): Promise<void> {
   const chatId = msg.chat.chatId;
   const next = (queues.get(chatId) ?? Promise.resolve())
-    .then(() => processMessage(msg, outbox))
+    .then(() => watchdog(processMessage(msg, outbox), msg, outbox, stuckAfterMs))
     .catch((err) => console.error(`[${msg.chat.chatName}] failed to handle message`, err));
   queues.set(chatId, next);
   void next.finally(() => queues.get(chatId) === next && queues.delete(chatId));

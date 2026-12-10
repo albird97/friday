@@ -8,8 +8,12 @@ import { localDay } from "./time.js";
 
 export const startedAt = Date.now();
 
-export type WhatsAppState = "connecting" | "waitingForScan" | "open" | "closed" | "loggedOut";
-/** detail: the disconnect status code for "closed" (e.g. "428"), the bot's number for "open". */
+/**
+ * replaced: another copy of Friday (or WhatsApp Web) took over the login (440); forbidden: WhatsApp refused the number
+ * (403). Both are retried slowly, and neither fixes itself the way an ordinary drop does.
+ */
+export type WhatsAppState = "connecting" | "waitingForScan" | "open" | "closed" | "replaced" | "forbidden" | "loggedOut";
+/** detail: the disconnect status code for a close (e.g. "428"), the bot's number for "open". */
 export type ConnectionEvent = { at: number; state: WhatsAppState; detail?: string };
 /** since: open since, or else down since (Friday's start, or the drop); trying to reconnect doesn't move it. */
 export type WhatsAppStatus = { state: WhatsAppState; since: number; number?: string; reconnects: number };

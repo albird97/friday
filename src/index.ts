@@ -1,9 +1,12 @@
+import { pruneAccessRequests } from "./access.js";
 import { aiHealth, stopAi } from "./agent.js";
 import { claudeAgentProvider } from "./ai/claude-agent.js";
 import { handleIncoming, idle, runScheduledTask } from "./bot.js";
 import { config } from "./config.js";
+import { closeDatabase } from "./db.js";
+import { pruneGroupLog } from "./groupcontext.js";
 import { imageProvider, pruneImages } from "./images.js";
-import { hideSignalSessionDumps, keepRecentProblems } from "./logging.js";
+import { hideSignalSessionDumps, keepRecentProblems, keepRunningOnErrors } from "./logging.js";
 import { chatModels, currentModel, familyOf, latestModel, setChatModel, setModel, type Family } from "./model.js";
 import { pruneMonitor } from "./monitor.js";
 import { onehubNoticesEnabled } from "./onehub.js";
@@ -11,7 +14,7 @@ import { startReminderLoop } from "./reminders.js";
 import { startWeb } from "./web.js";
 import { expireChatSessions, expireSession } from "./session.js";
 import { onUsageAlert } from "./usage.js";
-import { startWhatsApp } from "./whatsapp.js";
+import { startWhatsApp, stopReceiving } from "./whatsapp.js";
 
 keepRecentProblems();
 hideSignalSessionDumps();
@@ -31,19 +34,28 @@ const ai = aiHealth();
 console.log(`Claude provider: ${ai.provider}${ai.fallback ? `, falling back to ${ai.fallback}` : ""}`);
 // Logged, not fatal: with a fallback Friday still answers, and the dashboard shows each failed turn.
 for (const problem of ai.problems) console.error(`Claude provider problem: ${problem}`);
-const pruneAgent = () => {
-  try {
-    claudeAgentProvider.prune();
-  } catch (err) {
-    console.warn("Couldn't prune old Claude Agent SDK conversations:", err instanceof Error ? err.message : err);
+// Housekeeping, at startup and every hour: what Friday keeps only for a while (as the privacy page promises) is
+// dropped once its time is up, even in a chat where nobody writes anymore. Each step runs on its own.
+const HOUSEKEEPING: [what: string, step: () => unknown][] = [
+  ["group context older than 24 hours", () => pruneGroupLog()],
+  ["photos older than 30 days", () => pruneImages()],
+  ["access requests older than 30 days", () => pruneAccessRequests()],
+  ["dashboard records past their time", () => pruneMonitor()],
+  ["old Claude Agent SDK conversations", () => claudeAgentProvider.prune()],
+];
+function housekeeping(): void {
+  for (const [what, step] of HOUSEKEEPING) {
+    try {
+      step();
+    } catch (err) {
+      console.warn(`Couldn't prune ${what}:`, err instanceof Error ? err.message : err);
+    }
   }
-};
-pruneImages();
-pruneMonitor();
-pruneAgent();
-setInterval(() => (pruneMonitor(), pruneAgent()), 24 * 3600_000).unref();
+}
+housekeeping();
+setInterval(housekeeping, 3600_000).unref();
 const outbox = await startWhatsApp((msg, out) => void handleIncoming(msg, out));
-startReminderLoop(outbox, undefined, (task) => runScheduledTask(task, outbox));
+const reminderLoop = startReminderLoop(outbox, undefined, (task) => runScheduledTask(task, outbox));
 // The web port also takes onehub's notices, so it runs for those even without public pages.
 if (config.PUBLIC_URL || onehubNoticesEnabled) startWeb(outbox);
 onUsageAlert(async (text) => {
@@ -87,10 +99,26 @@ void followNewestModel();
 setInterval(() => void followNewestModel(), 24 * 3600_000).unref();
 
 // A restart (deploy, update) waits for replies in progress instead of cutting them off mid-answer. systemd allows 90 s.
-process.once("SIGTERM", () => {
+// New messages aren't taken in meanwhile: WhatsApp keeps them and delivers them again once Friday is back.
+function shutDown(): void {
   console.log("Stopping: finishing replies in progress…");
+  stopReceiving();
+  clearInterval(reminderLoop); // what's due then is sent after the restart
   // Whatever is still running then is stopped, so no Claude Code process outlives Friday.
   void Promise.race([idle(), new Promise((resolve) => setTimeout(resolve, 80_000))])
     .then(() => stopAi())
-    .finally(() => process.exit(0));
-});
+    .finally(() => {
+      try {
+        closeDatabase();
+      } catch (err) {
+        console.error("Couldn't close the database cleanly", err);
+      }
+      process.exit(0);
+    });
+}
+process.once("SIGTERM", shutDown);
+process.once("SIGINT", shutDown); // Ctrl+C in a terminal; a second one stops at once
+
+// Last: until here a failure still stops Friday (systemd then restarts it, and the log says why) instead of leaving it
+// running half started.
+keepRunningOnErrors();

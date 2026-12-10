@@ -659,6 +659,8 @@ function attentionWords(a: Attention, s: Snapshot, f: Fmt): { title: string; tex
     case "whatsappDown":
       if (a.state === "loggedOut") return { title: "WhatsApp mengeluarkan Friday", text: `Sejak ${f.when(a.since)}. Nomor ${s.botName} perlu ditautkan lagi: buka log di server (linux-service.sh logs) untuk QR barunya.` };
       if (a.state === "waitingForScan") return { title: "Menunggu QR di-scan", text: `Sejak ${f.when(a.since)}. Scan QR di log server dari HP nomor ${s.botName}: WhatsApp → Perangkat tertaut.` };
+      if (a.state === "replaced") return { title: "Login WhatsApp dipakai di tempat lain", text: `Sejak ${f.when(a.since)}. Ada ${s.botName} lain atau WhatsApp Web yang memakai login ini; matikan yang lain. ${s.botName} mencoba lagi tiap beberapa menit.` };
+      if (a.state === "forbidden") return { title: "WhatsApp menolak nomor ini", text: `Sejak ${f.when(a.since)}. Cek HP nomor ${s.botName}; ${s.botName} mencoba lagi tiap beberapa menit.` };
       return { title: "WhatsApp terputus", text: `Sejak ${f.when(a.since)} (${f.span(s.generatedAt - a.since)}). ${s.botName} menyambung ulang sendiri; kalau lebih dari 10 menit, cek log di server.` };
     case "stopped":
       return { title: `${s.botName} sedang dihentikan`, text: "Semua chat diabaikan sampai dinyalakan lagi. Pengingat dan pesan terjadwal tetap terkirim." };
@@ -743,6 +745,8 @@ function vitals(s: Snapshot, f: Fmt): Html {
     connecting: ["warning", "Menyambung…"],
     closed: ["critical", "Terputus"],
     waitingForScan: ["critical", "Perlu scan QR"],
+    replaced: ["critical", "Dipakai di tempat lain"],
+    forbidden: ["critical", "Ditolak WhatsApp"],
     loggedOut: ["critical", "Dikeluarkan"],
   };
   const [waTone, waLabel] = waWords[wa.state] ?? ["neutral", wa.state];
@@ -1294,6 +1298,8 @@ const CONNECTION_WORDS: Record<string, [Tone, string]> = {
   waitingForScan: ["warning", "Menunggu scan QR"],
   open: ["good", "Terhubung"],
   closed: ["serious", "Terputus"],
+  replaced: ["critical", "Dipakai di tempat lain"],
+  forbidden: ["critical", "Ditolak WhatsApp"],
   loggedOut: ["critical", "Dikeluarkan"],
 };
 
