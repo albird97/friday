@@ -135,17 +135,31 @@ export async function handleWeb(method: string, url: string, outbox: Outbox): Pr
 }
 
 export function startWeb(outbox: Outbox): http.Server {
+  // Whatever a handler throws (a request aborted mid-body, a response that can't be written) is logged and answered
+  // with a 500 if nothing was sent yet: an unhandled rejection would stop Friday, chats and all.
+  const guard = (res: http.ServerResponse, work: Promise<void>) =>
+    work.catch((err: unknown) => {
+      console.error("Web request failed:", err instanceof Error ? err.message : "unknown error");
+      try {
+        if (res.headersSent) throw err;
+        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" });
+        res.end("Terjadi kesalahan.");
+      } catch {
+        res.destroy();
+      }
+    });
+
   const server = http.createServer((req, res) => {
     // The dashboard answers everything under /admin itself: its methods, headers, cookies and errors.
     if (isAdminPath(URL.parse(req.url ?? "/", "http://localhost")?.pathname ?? "")) {
-      void handleAdmin(req, res, outbox);
+      void guard(res, handleAdmin(req, res, outbox));
       return;
     }
     if (URL.parse(req.url ?? "/", "http://localhost")?.pathname === "/onehub/notice") {
-      void handleOnehubNotice(req, res, outbox);
+      void guard(res, handleOnehubNotice(req, res, outbox));
       return;
     }
-    void handleWeb(req.method ?? "GET", req.url ?? "/", outbox)
+    const answer = handleWeb(req.method ?? "GET", req.url ?? "/", outbox)
       .catch((err) => {
         console.error("Web request failed:", err instanceof Error ? err.message : "unknown error");
         return { status: 500, html: page("Terjadi kesalahan", "<p>Coba lagi sebentar lagi.</p>") };
@@ -159,6 +173,7 @@ export function startWeb(outbox: Outbox): http.Server {
         });
         res.end(req.method === "HEAD" ? undefined : html);
       });
+    void guard(res, answer);
   });
   server.listen(config.WEB_PORT, "127.0.0.1", () => console.log(`Web pages on 127.0.0.1:${config.WEB_PORT}`));
   server.unref();

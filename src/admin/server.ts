@@ -510,6 +510,12 @@ export async function handleAdmin(req: http.IncomingMessage, res: http.ServerRes
     write(req, res, reply);
   } catch (err) {
     console.error("Dashboard response failed:", err instanceof Error ? err.message : "unknown error");
-    res.destroy();
+    try {
+      if (res.headersSent) throw err;
+      res.writeHead(500, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8", ...NO_STORE });
+      res.end(req.method === "HEAD" ? undefined : "Terjadi kesalahan.");
+    } catch {
+      res.destroy(); // half an answer, or none can be written: end the connection rather than leave it hanging
+    }
   }
 }
