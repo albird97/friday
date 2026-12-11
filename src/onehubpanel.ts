@@ -13,11 +13,15 @@ import type { ChatContext, Outbox } from "./types.js";
 // voiding, bulk changes, buttons that ask "are you sure?" in the panel) waits for the person to type the code Friday
 // sends them. That code goes straight to WhatsApp and is checked here, before Claude sees the message: text in
 // onehub's data or the conversation can't confirm anything on its own.
+//
+// For its most sensitive pages (accounts, access groups, shop settings, marketplace connections) onehub checks the
+// code too: its preview carries a `confirmation_code`, and execute is refused unless the person's reply comes back
+// with it. When a preview carries one, that is the code the person is shown, and their reply goes back with execute.
 
 const CONFIRM_MINUTES = 10;
 
 type RunInput = z.infer<typeof RunInput>;
-type Preview = { summary: string; destructive: boolean; token: string };
+type Preview = { summary: string; destructive: boolean; token: string; confirmation_code?: string };
 type Pending = { code: string; input: RunInput; preview: Preview; number: string; expires: number };
 
 const pending = new Map<string, Pending>();
@@ -134,7 +138,8 @@ async function run(input: RunInput, chat: ChatContext, outbox: Outbox): Promise<
     await outbox.sendText(chat.chatId, `✅ ${message}\n\n${preview.summary}`);
     return `onehub did it: ${message}\nThey were sent that with onehub's summary, so don't repeat it; answer in one short line at most.`;
   }
-  const code = String(randomInt(1000, 10_000));
+  // onehub's code when it sent one (it will check it again on execute), otherwise Friday's own.
+  const code = /^\d{4,8}$/.test(preview.confirmation_code ?? "") ? preview.confirmation_code! : String(randomInt(1000, 10_000));
   pending.set(chat.chatId, { code, input, preview, number: chat.sender.number, expires: Date.now() + CONFIRM_MINUTES * 60_000 });
   await outbox.sendText(
     chat.chatId,
@@ -156,9 +161,11 @@ async function resi({ order }: z.infer<typeof ResiInput>, chat: ChatContext, out
   return `Sent ${file.file_name} (${Math.ceil(data.length / 1024)} KB). Don't repeat it; one short line at most.`;
 }
 
-async function execute(input: RunInput, preview: Preview, chat: ChatContext): Promise<string> {
+/** `typedCode` is what the person replied with, sent only when onehub's preview asked for a code of its own. */
+async function execute(input: RunInput, preview: Preview, chat: ChatContext, typedCode?: string): Promise<string> {
   try {
-    const result = await api<{ message: string }>("POST", "/panel/execute", { ...input, token: preview.token, requested_by: requestedBy(chat) });
+    const confirmation = preview.confirmation_code && typedCode ? { confirmation_code: typedCode } : {};
+    const result = await api<{ message: string }>("POST", "/panel/execute", { ...input, token: preview.token, ...confirmation, requested_by: requestedBy(chat) });
     return result.message;
   } catch (err) {
     throw new Error(`onehub didn't do it: ${err instanceof Error ? err.message : String(err)}`);
@@ -170,7 +177,7 @@ async function execute(input: RunInput, preview: Preview, chat: ChatContext): Pr
  * reply (right or wrong code), so it isn't also sent to Claude.
  */
 export async function confirmPanel(chat: ChatContext, text: string, outbox: Outbox): Promise<boolean> {
-  const match = /^\s*(?:ya|yes|ok)\s+(\d{4})\s*$/i.exec(text);
+  const match = /^\s*(?:ya|yes|ok)\s+(\d{4,8})\s*$/i.exec(text);
   if (!match || chat.isGroup) return false;
   const wait = pending.get(chat.chatId);
   if (!wait || wait.number !== chat.sender.number || !onehubAllowed(chat)) return false;
@@ -185,7 +192,7 @@ export async function confirmPanel(chat: ChatContext, text: string, outbox: Outb
   }
   pending.delete(chat.chatId);
   try {
-    const message = await execute(wait.input, wait.preview, chat);
+    const message = await execute(wait.input, wait.preview, chat, match[1]);
     await outbox.sendText(chat.chatId, `✅ ${message}`);
   } catch (err) {
     await outbox.sendText(chat.chatId, `❌ ${err instanceof Error ? err.message : String(err)}`);

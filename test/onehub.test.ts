@@ -51,7 +51,9 @@ globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
   if (path === "/panel/inspect") return json(200, { text: `Page ${body.page}: actions delete, create` });
   if (path === "/panel/preview") {
     const destructive = body.action === "delete";
-    return json(200, { summary: `${destructive ? "Hapus" : "Buat"} expense ${body.record ?? body.data?.name}`, destructive, token: "panel-tok" });
+    // Record "77" stands for a page onehub itself guards (accounts, shop settings): it sends its own code with the preview.
+    const guarded = destructive && body.record === "77" ? { confirmation_code: "004217", confirmation_required_by_onehub: true } : {};
+    return json(200, { summary: `${destructive ? "Hapus" : "Buat"} expense ${body.record ?? body.data?.name}`, destructive, token: "panel-tok", ...guarded });
   }
   if (path === "/resi") {
     if (body.order === "NOPE") return json(422, { error: "Tidak ada order dengan nomor order atau nomor resi NOPE." });
@@ -215,6 +217,42 @@ describe("onehub panel", () => {
     claude.replies.push({ content: [text("?")], stop_reason: "end_turn" });
     await handleIncoming(dm(ADMIN, `YA ${code}`), outbox);
     assert.equal(onehubCalls.filter((c) => c.path === "/panel/execute").length, 1);
+  });
+
+  it("shows onehub's own code when the preview carries one, and sends the person's reply back with execute", async () => {
+    claude.replies.push(
+      { content: [toolUse("tu_p3", "onehub_panel_run", { page: "expenses", action: "delete", record: "77" })], stop_reason: "tool_use" },
+      { content: [text("Cek kodenya ya.")], stop_reason: "end_turn" },
+    );
+    await handleIncoming(dm(ADMIN, "hapus expense 77"), outbox);
+    const ask = sent.find((s) => s.text?.startsWith("⚠️"));
+    assert.match(ask?.text ?? "", /YA 004217/, "the code onehub will check, not one Friday made up");
+    assert.doesNotMatch(JSON.stringify(claude.requests[1].body), /004217/, "Claude never sees it");
+
+    await handleIncoming(dm(ADMIN, "ya 004218"), outbox);
+    assert.equal(onehubCalls.some((c) => c.path === "/panel/execute"), false, "a wrong code never reaches onehub");
+    assert.match(sent.at(-1)?.text ?? "", /tidak cocok/);
+
+    await handleIncoming(dm(ADMIN, "YA 004217"), outbox);
+    const execute = onehubCalls.find((c) => c.path === "/panel/execute");
+    assert.equal(execute?.body.record, "77");
+    assert.equal(execute?.body.token, "panel-tok");
+    assert.equal(execute?.body.confirmation_code, "004217");
+    assert.equal(sent.at(-1)?.text, "✅ Expense dihapus.");
+  });
+
+  it("sends no confirmation_code when onehub's preview carried none", async () => {
+    claude.replies.push(
+      { content: [toolUse("tu_p4", "onehub_panel_run", { page: "expenses", action: "delete", record: "12" })], stop_reason: "tool_use" },
+      { content: [text("Cek kodenya ya.")], stop_reason: "end_turn" },
+    );
+    await handleIncoming(dm(ADMIN, "hapus expense 12"), outbox);
+    const code = /YA (\d{4})\*/.exec(sent.find((s) => s.text?.startsWith("⚠️"))?.text ?? "")?.[1];
+    assert.ok(code, "Friday's own four-digit code");
+    await handleIncoming(dm(ADMIN, `YA ${code}`), outbox);
+    const execute = onehubCalls.find((c) => c.path === "/panel/execute");
+    assert.ok(execute);
+    assert.equal("confirmation_code" in execute.body, false);
   });
 
   it("refuses panel tools outside allowed chats", async () => {
