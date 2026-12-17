@@ -9,6 +9,8 @@
 #   sudo scripts/linux-service.sh logs       # follow the log (Ctrl+C to stop following)
 #   sudo scripts/linux-service.sh backup     # back up data now (also runs daily at 03:30 into /opt/friday/backups)
 #   sudo scripts/linux-service.sh admin      # the dashboard's sign-in (PUBLIC_URL/admin): username and password
+#   sudo scripts/linux-service.sh web <domain>         # the website's nginx site, with Certbot's certificate
+#   sudo scripts/linux-service.sh web-tunnel <domain>  # the same behind Cloudflare Tunnel (no public address)
 #   sudo scripts/linux-service.sh uninstall  # stop and remove the service (keeps /opt/friday)
 set -euo pipefail
 
@@ -159,11 +161,32 @@ case "${1:-}" in
     systemctl restart "$NAME"
     echo "Restarted."
     ;;
-  web)
+  web|web-tunnel)
     # The website over HTTPS. Its own nginx site, so the server's other sites aren't touched. The page itself is static,
     # copied in by scripts/deploy-website.sh; only Friday's own pages (Google's sign-in, the privacy policy) reach it.
     # Don't add http2 to a listen line here: on this nginx it would switch every site on the socket.
-    DOMAIN="${2:?Usage: sudo $0 web <domain>}"
+    #
+    # web-tunnel is for a machine with no public address (a mini PC on a home line) that Cloudflare Tunnel reaches:
+    # Cloudflare holds the certificate, so no Certbot, whose --redirect would send the tunnel's plain-HTTP requests back
+    # to https without end. The tunnel's service must be this nginx (http://localhost:80), never Friday's port: going
+    # straight to Friday skipped the website and showed only Friday's bare fallback page (Dec 2026).
+    DOMAIN="${2:?Usage: sudo $0 $1 <domain>}"
+    if [ "$1" = web-tunnel ]; then
+      # Every request arrives from cloudflared on this machine, so without this the dashboard would see one visitor,
+      # 127.0.0.1, and five wrong passwords from anyone would lock everyone out. Only local connections may say who
+      # the visitor is, so nobody on the LAN can pose as another address.
+      REAL_IP="
+    set_real_ip_from 127.0.0.1;
+    set_real_ip_from ::1;
+    real_ip_header CF-Connecting-IP;
+"
+      # nginx sees plain HTTP from the tunnel, but visitors are on HTTPS: the dashboard's same-origin check compares
+      # against what the browser sends, https://<domain>, and would refuse every sign-in with http.
+      FORWARDED_PROTO="https"
+    else
+      REAL_IP=""
+      FORWARDED_PROTO="\$scheme"
+    fi
     SITE="/etc/nginx/sites-available/$NAME"
     ROOT="/var/www/$NAME"
     PREVIOUS="$(mktemp)"
@@ -175,7 +198,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name $DOMAIN www.$DOMAIN;
-    root $ROOT;
+    root $ROOT;$REAL_IP
     index index.html;
     error_page 404 /404.html;
 
@@ -190,13 +213,13 @@ server {
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:3210;
         proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Proto $FORWARDED_PROTO;
     }
     location ^~ /oauth/ {
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:3210;
         proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Proto $FORWARDED_PROTO;
     }
 
     # The dashboard. Friday sends its own security headers there, and any add_header in a location stops nginx from
@@ -207,7 +230,7 @@ server {
         add_header Cross-Origin-Resource-Policy same-origin always;
         proxy_pass http://127.0.0.1:3210;
         proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Proto $FORWARDED_PROTO;
         proxy_set_header X-Real-IP \$remote_addr;
     }
     location ^~ /admin/ {
@@ -216,7 +239,7 @@ server {
         add_header Cross-Origin-Resource-Policy same-origin always;
         proxy_pass http://127.0.0.1:3210;
         proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header X-Forwarded-Proto $FORWARDED_PROTO;
         proxy_set_header X-Real-IP \$remote_addr;
     }
 
@@ -244,6 +267,10 @@ EOF
     fi
     rm -f "$PREVIOUS"
     systemctl reload nginx
+    if [ "$1" = web-tunnel ]; then
+      echo "nginx is ready. In the Cloudflare Tunnel, point both $DOMAIN and www.$DOMAIN at http://localhost:80."
+      exit 0
+    fi
     # --cert-name keeps the one certificate that covers both names, instead of Certbot making a second one for the domain.
     certbot --nginx --cert-name "$DOMAIN" -d "$DOMAIN" -d "www.$DOMAIN" --non-interactive --redirect
     echo "https://$DOMAIN is ready."
@@ -369,7 +396,7 @@ EOF
     echo "Friday's service is removed. Its files are still in $HOME_DIR."
     ;;
   *)
-    echo "Usage: sudo $0 install|update|restart|logs|backup|web|google|spotify|shopee|admin|ai-provider|uninstall" >&2
+    echo "Usage: sudo $0 install|update|restart|logs|backup|web|web-tunnel|google|spotify|shopee|admin|ai-provider|uninstall" >&2
     exit 1
     ;;
 esac

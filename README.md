@@ -329,6 +329,8 @@ sudo /opt/friday/app/scripts/linux-service.sh web fridayai.my.id
 sudo /opt/friday/app/scripts/linux-service.sh google fridayai.my.id
 ```
 
+On a machine with no public address behind Cloudflare Tunnel, use `web-tunnel` in place of `web` (see Website).
+
 ## Hevy (workout log)
 
 Anyone who uses [Hevy](https://www.hevyapp.com) with Hevy Pro can link their own account: send `/hevy` in a private
@@ -491,6 +493,13 @@ npm test        # first time: npx playwright install chromium webkit
 other production apps. On the server, `sudo /opt/friday/app/scripts/linux-service.sh web <domain>` writes the nginx
 site: static files for the page, while `/privacy`, `/oauth/` and the dashboard (`/admin`) go to Friday itself on
 `WEB_PORT`.
+
+On a machine with no public address (a mini PC on a home line) that Cloudflare Tunnel reaches, run
+`sudo /opt/friday/app/scripts/linux-service.sh web-tunnel <domain>` instead. It writes the same site without Certbot
+(Cloudflare holds the certificate), takes the visitor's address from Cloudflare so the dashboard's sign-in limits count
+each visitor apart, and tells Friday the visitor is on HTTPS. In the tunnel, point both `<domain>` and `www.<domain>`
+at `http://localhost:80`, the nginx site, never at `WEB_PORT`: going straight to Friday skips the website and shows only
+Friday's bare fallback page.
 
 ## Development
 
