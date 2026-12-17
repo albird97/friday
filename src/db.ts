@@ -274,6 +274,20 @@ db.exec(`
     ip          TEXT NOT NULL,
     agent       TEXT NOT NULL
   );
+  -- Endorsement invoices (src/invoices.ts). seq numbers them per month: PREFIX/YYYY/MM/seq. A number made again (a
+  -- corrected invoice) replaces its row. items = the JSON lines as printed.
+  CREATE TABLE IF NOT EXISTS invoices (
+    number      TEXT PRIMARY KEY,
+    year        INTEGER NOT NULL,
+    month       INTEGER NOT NULL,
+    seq         INTEGER NOT NULL,
+    date        TEXT NOT NULL,
+    client      TEXT NOT NULL,
+    total       INTEGER NOT NULL,
+    items       TEXT NOT NULL,
+    made_by     TEXT NOT NULL,
+    made_at     INTEGER NOT NULL
+  );
   -- result: ok, wrong (bad username or password) or blocked (too many tries).
   CREATE TABLE IF NOT EXISTS admin_logins (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

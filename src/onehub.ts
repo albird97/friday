@@ -1,12 +1,14 @@
 import type { BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type http from "node:http";
 import pg from "pg";
+import sharp from "sharp";
 import { z } from "zod";
 import { sameSecret } from "./admin/auth.js";
 import { config } from "./config.js";
 import { findContact } from "./contacts.js";
 import { db } from "./db.js";
 import { clip } from "./format.js";
+import { loadImage } from "./images.js";
 import type { ChatContext, Outbox } from "./types.js";
 
 // onehub is the family business's back office. Friday can read its database through a read-only role, and run a
@@ -101,7 +103,13 @@ async function schema(tables: string[] | undefined): Promise<string> {
 
 // --- Actions -------------------------------------------------------------------------------------------------------
 
-type ActionInfo = { name: string; description: string; input_schema: { type: "object"; [key: string]: unknown } };
+type ActionInfo = {
+  name: string;
+  description: string;
+  input_schema: { type: "object"; [key: string]: unknown };
+  /** Parameters Claude fills with image numbers from this chat; Friday sends the photos themselves instead. */
+  image_params?: string[];
+};
 
 let actions: { list: ActionInfo[]; at: number } | undefined;
 
@@ -137,8 +145,9 @@ async function actionList(): Promise<ActionInfo[]> {
 }
 
 /** Runs an action: onehub works out what it will do (its preview), then does it, and the person is told both. */
-async function runAction(action: ActionInfo, params: unknown, chat: ChatContext, outbox: Outbox): Promise<string> {
+async function runAction(action: ActionInfo, input: unknown, chat: ChatContext, outbox: Outbox): Promise<string> {
   const requestedBy = { name: chat.sender.name, number: chat.sender.number };
+  const params = await withPhotos(action, input, chat);
   const preview = await api<{ summary: string; token?: string }>("POST", `/actions/${action.name}/preview`, { params, requested_by: requestedBy });
   let result: { message: string };
   try {
@@ -150,6 +159,42 @@ async function runAction(action: ActionInfo, params: unknown, chat: ChatContext,
   // Sent by code, not by Claude, so what the person reads is exactly what onehub did.
   await outbox.sendText(chat.chatId, `✅ ${result.message}\n\n${preview.summary}`);
   return `onehub ran it: ${result.message}\nThey were sent that with onehub's summary, so don't repeat it; answer in one short line at most.`;
+}
+
+// Photos for onehub (a supplier's invoice, a receipt): Claude names them by image number, and only photos seen in this
+// same chat can be sent. They go as JPEG no larger than Claude reads anyway (2576 px), which also keeps a whole
+// invoice under onehub's 8 MB request limit.
+const PHOTO_MAX_SIDE = 2576;
+const PHOTO_MAX_BASE64 = 7 * 1024 * 1024;
+
+async function withPhotos(action: ActionInfo, input: unknown, chat: ChatContext): Promise<unknown> {
+  const names = action.image_params ?? [];
+  if (names.length === 0 || typeof input !== "object" || input === null) return input;
+  const params: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  let size = 0;
+  for (const name of names) {
+    const value = params[name];
+    if (value === undefined || value === null) continue;
+    const ids = (Array.isArray(value) ? value : [value]).map((v) => Number(String(v).replace(/^#/, "")));
+    params[name] = await Promise.all(
+      ids.map(async (id) => {
+        if (!Number.isInteger(id) || id <= 0) throw new Error(`${name} takes image numbers from this chat, like 12 for image #12.`);
+        const image = loadImage(id, chat.chatId);
+        if (!image) throw new Error(`Image #${id} isn't in this chat (or is over 30 days old). Ask them to send the photo again.`);
+        const data = await sharp(image.data)
+          .rotate()
+          .resize(PHOTO_MAX_SIDE, PHOTO_MAX_SIDE, { fit: "inside", withoutEnlargement: true })
+          .flatten({ background: "#ffffff" })
+          .jpeg({ quality: 85 })
+          .toBuffer();
+        const base64 = data.toString("base64");
+        size += base64.length;
+        return { mimetype: "image/jpeg", data: base64 };
+      }),
+    );
+  }
+  if (size > PHOTO_MAX_BASE64) throw new Error("Those photos are too large to send together. Send fewer pages per call.");
+  return params;
 }
 
 // --- Tools ---------------------------------------------------------------------------------------------------------

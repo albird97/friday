@@ -19,6 +19,7 @@ import { connectMessage, disconnect, googleAccount, googleAllowed, googleEnabled
 import { cancelLink, connectMessage as shopeeConnectMessage, disconnectShopee, shopeeAllowed, shopeeEnabled, shopeeShops } from "./shopee.js";
 import { connectMessage as spotifyConnectMessage, disconnectSpotify, share, sharesOf, spotifyAccount, spotifyAllowed, spotifyEnabled, unshare } from "./spotify.js";
 import { connectHevy, connectMessage as hevyConnectMessage, disconnectHevy, hevyAccount, hevyAllowed, hevyEnabled, HevyError, isBareKey, isKeyShaped, KEY_PAGE } from "./hevy.js";
+import { onehubAllowed } from "./onehub.js";
 import { confirmPanel } from "./onehubpanel.js";
 import { contextOn, groupContextNote, MAX_KEPT, rememberGroupMessage, setContext } from "./groupcontext.js";
 import { answerGroupInvite, groupWorkoutNote, leaveGroupWorkouts } from "./groupworkout.js";
@@ -633,7 +634,8 @@ async function toContent(msg: Incoming): Promise<BetaContentBlockParam[] | undef
       const image = await readableImage(media.mimetype.split(";")[0], await media.download());
       if (image) {
         blocks.push({ type: "image", source: { type: "base64", media_type: image.mimetype, data: image.data.toString("base64") } });
-        if (imagesEnabled) notes.push(`[The photo above is image #${saveImage(msg.chat.chatId, image.mimetype, image.data)}.]`);
+        // Numbered so Claude can edit it, or pass it to onehub (an invoice, a receipt) by number.
+        if (imagesEnabled || onehubAllowed(msg.chat)) notes.push(`[The photo above is image #${saveImage(msg.chat.chatId, image.mimetype, image.data)}.]`);
       } else notes.push("[They sent an image you can't open (unsupported format).]");
     } else if (media.mimetype === "application/pdf") {
       const data = await media.download();

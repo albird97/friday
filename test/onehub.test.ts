@@ -3,7 +3,9 @@ import { ADMIN, claude, WIFE } from "./setup.js";
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { handleIncoming, type Incoming } from "../src/bot.js";
+import sharp from "sharp";
 import { db } from "../src/db.js";
+import { saveImage } from "../src/images.js";
 import { checkQuery, formatRows } from "../src/onehub.js";
 import { clearPanelConfirmations } from "../src/onehubpanel.js";
 import { runTool } from "../src/tools.js";
@@ -43,6 +45,12 @@ globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
           description: "Set a product's stock count after a recount.",
           input_schema: { type: "object", properties: { sku: { type: "string" }, new_qty: { type: "integer" } }, required: ["sku", "new_qty"] },
         },
+        {
+          name: "invoice_photo",
+          description: "Turn invoice photos into a draft purchase order.",
+          input_schema: { type: "object", properties: { supplier: { type: "string" }, foto: { type: "array", items: { type: "integer" } } } },
+          image_params: ["foto"],
+        },
       ],
     });
   }
@@ -64,6 +72,8 @@ globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     if (body.params.sku === "NOPE") return json(422, { error: "SKU NOPE tidak ditemukan." });
     return json(200, { summary: `Ubah stok ${body.params.sku}: 10 → ${body.params.new_qty}`, token: "state-abc" });
   }
+  if (path === "/actions/invoice_photo/preview") return json(200, { summary: `Baca ${body.params.foto.length} foto`, token: "photo-tok" });
+  if (path === "/actions/invoice_photo/execute") return json(200, { message: "Sedang dibaca AI." });
   if (path === "/actions/adjust_stock/execute") {
     return executeFails ? json(409, { error: "Stok sudah berubah sejak preview." }) : json(200, { message: `Stok ${body.params.sku} sekarang ${body.params.new_qty}.` });
   }
@@ -96,7 +106,7 @@ describe("onehub access", () => {
     await handleIncoming(dm(ADMIN, "hi"), outbox);
     const body = claude.requests[0].body;
     const names = toolNames(body);
-    assert.deepEqual(names.slice(-7), ["onehub_schema", "onehub_query", "onehub_adjust_stock", "onehub_panel_pages", "onehub_panel_inspect", "onehub_panel_run", "onehub_resi"]);
+    assert.deepEqual(names.slice(-8), ["onehub_schema", "onehub_query", "onehub_adjust_stock", "onehub_invoice_photo", "onehub_panel_pages", "onehub_panel_inspect", "onehub_panel_run", "onehub_resi"]);
     assert.ok(names.indexOf("web_fetch") < names.indexOf("onehub_schema"));
     assert.match(JSON.stringify(body.system), /onehub/);
     assert.equal(onehubCalls[0].auth, "Bearer test-onehub-token");
@@ -167,6 +177,51 @@ describe("onehub actions", () => {
     claude.replies.push({ content: [text("Great year!")], stop_reason: "end_turn" });
     await handleIncoming(dm(WIFE, "yes 2026"), outbox);
     assert.equal(claude.requests.length, 1);
+  });
+});
+
+describe("onehub photos", () => {
+  const png = (width: number, height: number) =>
+    sharp({ create: { width, height, channels: 3, background: "#cccccc" } }).png().toBuffer();
+
+  it("numbers photos for onehub people and sends the photos themselves, shrunk to JPEG, for image parameters", async () => {
+    const big = await png(3000, 1200);
+    claude.replies.push({ content: [text("Oke.")], stop_reason: "end_turn" });
+    await handleIncoming({ ...dm(ADMIN, "nota SG"), media: { kind: "image", mimetype: "image/png", size: big.length, download: async () => big } } as Incoming, outbox);
+    const note = JSON.stringify(claude.requests[0].body.messages.at(-1).content);
+    const id = Number(/image #(\d+)/.exec(note)?.[1]);
+    assert.ok(id > 0, note);
+
+    claude.replies.push(
+      { content: [toolUse("tu_p1", "onehub_invoice_photo", { supplier: "SG", foto: [id, `#${id}`] })], stop_reason: "tool_use" },
+      { content: [text("Lagi dibaca.")], stop_reason: "end_turn" },
+    );
+    await handleIncoming(dm(ADMIN, "jadikan PO"), outbox);
+
+    const preview = onehubCalls.find((c) => c.path === "/actions/invoice_photo/preview")!;
+    const execute = onehubCalls.find((c) => c.path === "/actions/invoice_photo/execute")!;
+    assert.equal(preview.body.params.supplier, "SG");
+    assert.equal(preview.body.params.foto.length, 2);
+    assert.deepEqual(execute.body.params, preview.body.params);
+    const photo = preview.body.params.foto[0];
+    assert.equal(photo.mimetype, "image/jpeg");
+    const meta = await sharp(Buffer.from(photo.data, "base64")).metadata();
+    assert.equal(meta.format, "jpeg");
+    assert.equal(meta.width, 2576);
+    assert.ok(sent.some((s) => s.text === "✅ Sedang dibaca AI.\n\nBaca 2 foto"));
+  });
+
+  it("only sends photos seen in the same chat", async () => {
+    const other = saveImage(chatOf(WIFE), "image/png", await png(10, 10));
+    claude.replies.push(
+      { content: [toolUse("tu_p2", "onehub_invoice_photo", { supplier: "SG", foto: [other] })], stop_reason: "tool_use" },
+      { content: [text("Fotonya tidak ada.")], stop_reason: "end_turn" },
+    );
+    await handleIncoming(dm(ADMIN, "pakai foto itu"), outbox);
+    assert.equal(onehubCalls.some((c) => c.path.startsWith("/actions/invoice_photo")), false);
+    const toolResult = claude.requests[1].body.messages.at(-1).content[0];
+    assert.equal(toolResult.is_error, true);
+    assert.match(toolResult.content, new RegExp(`Image #${other} isn't in this chat`));
   });
 });
 

@@ -275,6 +275,10 @@ Friday sends into the group. Nothing else of onehub works there. Friday never ma
   and Claude never sees the code. Codes expire after 10 minutes and work once.
 - **Shipping labels** ("kirim resi 260803ABC"): `onehub_resi` sends the resi PDF of one Shopee or TikTok/Tokopedia
   order as a WhatsApp document, made by the same code as the panel's Cetak Resi button, as that person's onehub user.
+- **Photos** (a supplier's invoice → draft PO, a receipt → expense): an action that takes photos lists them in its
+  `image_params`. Claude passes the image numbers ("image #12") from the same chat, and Friday sends the photos
+  themselves, rotated upright and shrunk to JPEG at most 2576 px (7 MB in all). Photos people with onehub send are
+  numbered even when image creation is off.
 - **Notices from onehub** (e.g. a Shopee buyer's chat about to pass the 12-hour reply limit, or a courier handover
   sheet that was just closed): onehub posts them to `http://127.0.0.1:WEB_PORT/onehub/notice` with the same token
   (`ONEHUB_API_TOKEN`), naming who gets them, and Friday sends the text word for word; with a `file`, it goes as one
@@ -282,6 +286,15 @@ Friday sends into the group. Nothing else of onehub works there. Friday never ma
   `ONEHUB_NOTICE_GROUPS` (named by id, `…@g.us`) can receive them; only processes on the server can send (nginx
   doesn't route `/onehub/`, and requests that came through it are refused). The web port starts for this even without
   `PUBLIC_URL`.
+
+## Endorsement invoices
+
+`create_invoice` makes an invoice PDF for a brand endorsement in one fixed design (`src/docs/invoice.ts`): sender,
+Instagram account and bank account come from `INVOICE_*` in `.env`, never from the chat. Invoices are numbered per month
+(`INVOICE_PREFIX/2026/12/001`) and recorded in the `invoices` table; remaking one with its number keeps the number. A
+barter (total 0) says so in place of the payment request and bank details. Only `INVOICE_USERS` (default: the
+`ONEHUB_USERS`) can make them, in their private chat; the PDF comes back there to forward. Off while
+`INVOICE_ACCOUNT_NUMBER` is empty.
 
 ## Smart Life devices at home
 

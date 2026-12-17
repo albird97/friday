@@ -113,6 +113,16 @@ const Env = z.object({
   SHOPEE_PARTNER_ID: z.string().default(""),
   SHOPEE_PARTNER_KEY: z.string().default(""),
   SHOPEE_API_URL: z.string().default("https://partner.shopeemobile.com").transform((url) => url.replace(/\/+$/, "")),
+  // Endorsement invoices (src/invoices.ts): PDFs in one fixed design, from one sender to one bank account. The account
+  // is printed on every invoice, so it lives here rather than in the code. Empty INVOICE_ACCOUNT_NUMBER = off.
+  // INVOICE_USERS: numbers that may make them in their private chat; empty = the ONEHUB_USERS.
+  INVOICE_USERS: z.string().default(""),
+  INVOICE_PREFIX: z.string().default("INV"), // e.g. INV/CHLOE → INV/CHLOE/2026/12/001
+  INVOICE_FROM_NAME: z.string().default(""),
+  INVOICE_FROM_INSTAGRAM: z.string().default(""),
+  INVOICE_BANK: z.string().default(""),
+  INVOICE_ACCOUNT_NUMBER: z.string().default(""),
+  INVOICE_ACCOUNT_NAME: z.string().default(""),
   // Friday's public address, e.g. https://fridayai.my.id. Its pages (privacy policy, Google's redirect) listen on WEB_PORT.
   PUBLIC_URL: z.string().default("").transform((url) => url.replace(/\/+$/, "")),
   WEB_PORT: z.coerce.number().int().positive().default(3210),
@@ -163,6 +173,7 @@ export const config = {
   onehubNoticeGroups: env.ONEHUB_NOTICE_GROUPS.split(",").map((g) => g.trim()).filter(Boolean),
   errandUsers: env.ERRAND_USERS.split(",").map((n) => n.replace(/\D/g, "")).filter(Boolean),
   tuyaUsers: env.TUYA_USERS.split(",").map((n) => n.replace(/\D/g, "")).filter(Boolean),
+  invoiceUsers: (env.INVOICE_USERS || env.ONEHUB_USERS).split(",").map((n) => n.replace(/\D/g, "")).filter(Boolean),
   switchUsers: env.SWITCH_USERS.split(",").map((n) => n.replace(/\D/g, "")).filter(Boolean),
   authDir: path.join(env.DATA_DIR, "whatsapp-auth"),
   dbPath: path.join(env.DATA_DIR, "friday.db"),
